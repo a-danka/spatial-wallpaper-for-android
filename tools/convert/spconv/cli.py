@@ -1,0 +1,193 @@
+"""spconv command line.
+
+    spconv download                      fetch the SHARP checkpoint into the cache
+    spconv check-split -i photo.jpg      staged PyTorch == monolithic ml-sharp?
+    spconv export                        stages -> build/stages/*.tflite
+    spconv verify -i photo.jpg           LiteRT stages vs PyTorch, per stage and end to end
+    spconv bundle                        build/stages -> bundles/<name>/ with manifest.json
+"""
+
+from __future__ import annotations
+
+import argparse
+import gc
+import json
+import logging
+from pathlib import Path
+
+import torch
+
+from sharp.utils.gaussians import save_ply
+from sharp.utils.io import load_rgb
+
+from . import AMLR_NOTICE
+from .bundle import write_bundle
+from .litert import export_stage, run_stage_in_subprocess, torch_runner
+from .model import download_checkpoint, load_predictor
+from .pipeline import (
+    compare,
+    compare_gaussians,
+    compose,
+    make_vit_inputs,
+    preprocess,
+    run_monolithic,
+    run_staged,
+    unproject,
+)
+from .stages import STAGE_NAMES, SpnLayout, build_stages, sample_inputs
+
+LOGGER = logging.getLogger("spconv")
+HERE = Path(__file__).resolve().parents[1]
+
+
+def _print(title: str, data: dict) -> None:
+    print(f"\n== {title}")
+    print(json.dumps(data, indent=2, default=lambda v: f"{v:.3g}" if isinstance(v, float) else str(v)))
+
+
+def _timings(t: dict[str, float]) -> dict[str, str]:
+    return {k: f"{v:.2f} s" for k, v in t.items()} | {"total": f"{sum(t.values()):.2f} s"}
+
+
+def _predictor(args: argparse.Namespace):
+    return load_predictor(args.checkpoint, use_patch_overlap=not args.no_overlap)
+
+
+def cmd_download(args: argparse.Namespace) -> None:
+    print(download_checkpoint())
+
+
+def cmd_check_split(args: argparse.Namespace) -> None:
+    predictor = _predictor(args)
+    image, _, f_px = load_rgb(args.input)
+    runners = {name: torch_runner(m) for name, m in build_stages(predictor).items()}
+    staged, _, timings = run_staged(predictor, runners, image, f_px)
+    _print("staged PyTorch timings (desktop CPU)", _timings(timings))
+    _print("staged vs monolithic", compare_gaussians(staged, run_monolithic(predictor, image, f_px)))
+    if args.ply:
+        save_ply(staged, f_px, image.shape[:2], args.ply)
+        print(f"\nwrote {args.ply}")
+
+
+def cmd_export(args: argparse.Namespace) -> None:
+    predictor = _predictor(args)
+    layout = SpnLayout.of(predictor)
+    stages = build_stages(predictor)
+    for name in args.stage or STAGE_NAMES:
+        path = args.out / f"{name}.tflite"
+        LOGGER.info("Exporting %s -> %s", name, path)
+        seconds = export_stage(stages[name], sample_inputs(name, layout), path)
+        LOGGER.info("  done in %.0f s, %.0f MB", seconds, path.stat().st_size / 2**20)
+
+
+def cmd_verify(args: argparse.Namespace) -> None:
+    predictor = _predictor(args)
+    layout = SpnLayout.of(predictor)
+    image, _, f_px = load_rgb(args.input)
+    ref_runners = {name: torch_runner(m) for name, m in build_stages(predictor).items()}
+    ref_gaussians, ref, _ = run_staged(predictor, ref_runners, image, f_px)
+
+    # The PyTorch ViTs (2.4 GB) aren't needed any more; compose() only uses the
+    # weightless initializer and composer.
+    del ref_runners
+    spn = predictor.monodepth_model.monodepth_predictor.encoder
+    spn.patch_encoder = spn.image_encoder = None
+    gc.collect()
+
+    # Every LiteRT stage runs in its own process (one stage alone peaks at ~7 GB on
+    # XNNPACK, and freed memory isn't returned between stages). Each decoder gets two
+    # calls: "isolated" on the PyTorch reference inputs, so errors don't compound, and
+    # "e2e" on the previous LiteRT stage's outputs.
+    tmp = args.stages.parent / "verify_tmp"
+    run = lambda name, calls: run_stage_in_subprocess(args.stages / f"{name}.tflite", calls, tmp)  # noqa: E731
+    image01, disparity_factor = preprocess(image, f_px)
+    patches, lowres = make_vit_inputs(image01, layout)
+    report: dict[str, dict] = {}
+    timings: dict[str, float] = {}
+
+    outs, secs = run("patch_vit", [(patches[i : i + 1],) for i in range(layout.num_patches)])
+    timings["patch_vit"] = sum(secs)
+    lite = {
+        "patch_enc": torch.cat([o[0] for o in outs]),
+        "patch_lat0": torch.cat([o[1] for o in outs[: layout.n0]]),
+        "patch_lat1": torch.cat([o[2] for o in outs[: layout.n0]]),
+    }
+    (out,), secs = run("image_vit", [(lowres,)])
+    timings["image_vit"] = secs[0]
+    lite["image_enc"] = out[0]
+    for key in ("patch_enc", "patch_lat0", "patch_lat1", "image_enc"):
+        report[f"vit.{key}"] = compare(lite[key], ref[key])
+
+    feature_keys = [f"feature{i}" for i in range(5)]
+    dd_inputs = lambda d: (d["patch_enc"], d["patch_lat0"], d["patch_lat1"], d["image_enc"])  # noqa: E731
+    (iso, e2e), secs = run("depth_decoder", [dd_inputs(ref), dd_inputs(lite)])
+    timings["depth_decoder"] = secs[1]
+    for key, o_iso, o_e2e in zip(["disparity", *feature_keys], iso, e2e):
+        report[f"depth_decoder.{key} isolated"] = compare(o_iso, ref[key])
+        report[f"depth_decoder.{key} e2e"] = compare(o_e2e, ref[key])
+        lite[key] = o_e2e
+
+    gd_inputs = lambda d: (image01, d["disparity"], disparity_factor, *(d[k] for k in feature_keys))  # noqa: E731
+    (iso, e2e), secs = run("gaussian_decoder", [gd_inputs(ref), gd_inputs(lite)])
+    timings["gaussian_decoder"] = secs[1]
+    report["gaussian_decoder.deltas isolated"] = compare(iso[0], ref["deltas"])
+    report["gaussian_decoder.deltas e2e"] = compare(e2e[0], ref["deltas"])
+    _print("LiteRT CPU vs PyTorch, per stage", report)
+    _print("LiteRT CPU run time per stage (desktop, excludes model load)", _timings(timings))
+
+    height, width = image.shape[:2]
+    lite_gaussians = unproject(
+        compose(predictor, image01, lite["disparity"], disparity_factor, e2e[0]), f_px, width, height
+    )
+    _print("end-to-end Gaussians: LiteRT vs PyTorch", compare_gaussians(lite_gaussians, ref_gaussians))
+    if args.ply:
+        save_ply(lite_gaussians, f_px, image.shape[:2], args.ply)
+        print(f"\nwrote {args.ply}")
+
+
+def cmd_bundle(args: argparse.Namespace) -> None:
+    predictor = _predictor(args)
+    checkpoint = args.checkpoint or download_checkpoint()
+    path = write_bundle(args.stages, args.out, SpnLayout.of(predictor), checkpoint, args.target)
+    print(f"wrote {path}\n{AMLR_NOTICE}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="spconv", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("-c", "--checkpoint", type=Path, help="local .pt (default: download to cache)")
+    parser.add_argument("--no-overlap", action="store_true", help="experimental 21-patch SPN layout")
+    parser.add_argument("-v", "--verbose", action="store_true")
+    sub = parser.add_subparsers(required=True)
+
+    sub.add_parser("download").set_defaults(fn=cmd_download)
+
+    p = sub.add_parser("check-split")
+    p.add_argument("-i", "--input", type=Path, required=True)
+    p.add_argument("--ply", type=Path, help="also save the staged result as a PLY")
+    p.set_defaults(fn=cmd_check_split)
+
+    p = sub.add_parser("export")
+    p.add_argument("--out", type=Path, default=HERE / "build" / "stages")
+    p.add_argument("--stage", action="append", choices=STAGE_NAMES, help="repeatable; default all")
+    p.set_defaults(fn=cmd_export)
+
+    p = sub.add_parser("verify")
+    p.add_argument("-i", "--input", type=Path, required=True)
+    p.add_argument("--stages", type=Path, default=HERE / "build" / "stages")
+    p.add_argument("--ply", type=Path, help="also save the LiteRT result as a PLY")
+    p.set_defaults(fn=cmd_verify)
+
+    p = sub.add_parser("bundle")
+    p.add_argument("--stages", type=Path, default=HERE / "build" / "stages")
+    p.add_argument("--out", type=Path, default=HERE / "bundles" / "sharp-fp32-gpu")
+    p.add_argument("--target", default="generic-gpu", help="SoC/back-end tag the app matches on")
+    p.set_defaults(fn=cmd_bundle)
+
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO, format="%(levelname)s %(message)s")
+    torch.set_grad_enabled(False)
+    args.fn(args)
+
+
+if __name__ == "__main__":
+    main()

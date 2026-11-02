@@ -1,0 +1,31 @@
+[project]
+name = "spconv"
+version = "0.1.0"
+description = "Converts Apple's SHARP model into a staged LiteRT model bundle for the spatial wallpaper app (research use only)."
+requires-python = ">=3.10,<3.13"
+dependencies = [
+  # `sharp` itself is installed separately from a local ml-sharp checkout with
+  # --no-deps, because its own dependency list pulls in gsplat (CUDA build).
+  "torch>=2.4",
+  "torchvision",
+  "timm",
+  "numpy",
+  "pillow",
+  "pillow-heif",
+  "imageio",
+  "matplotlib",  # imported by sharp.utils.io
+  "plyfile",
+  "scipy",
+  "litert-torch",
+]
+
+[project.scripts]
+spconv = "spconv.cli:main"
+
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["spconv*"]

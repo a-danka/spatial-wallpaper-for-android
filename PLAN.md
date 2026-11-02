@@ -1,0 +1,336 @@
+# Spatial Wallpaper for Android — Research & Plan
+
+Target: Android 16 (API 36) as targetSdk, **minSdk 35 (Android 15)**. **Pixel first** (Tensor G4/G5/G6); Snapdragon 8 Gen 2+ secondary. A live wallpaper that turns one photo into a 3D scene, generated **on the device**, which moves with the phone like iOS 26 Spatial Scenes.
+
+**Primary test device: Pixel 9** (Tensor G4, Mali-G715 GPU, 12 GB RAM). No public NPU path, so on-device generation targets the **LiteRT GPU backend**; the renderer targets Mali/Vulkan first.
+
+**Scope decision (settled):** personal, research-only, non-commercial project. Uses Apple's SHARP weights under the Apple ML Research Model License (option A, §3). Not distributed on Play Store; built and sideloaded.
+
+Status: **Phase 0a desktop part done.** `tools/convert` exports SHARP to 4 LiteRT stages that match PyTorch (§4.2), and builds a model bundle. Still to do: run it on the Pixel 9 GPU (needs the Android harness), quantization, and decoder memory. Phase 0b (renderer) has not started; `tools/convert/build/ref.ply` is its test scene. Facts marked **[code]** were checked in the `ml-sharp` source. Facts marked **[web]** come from secondary sources. **[est]** marks my own estimates, which Phase 0 has to measure.
+
+---
+
+## 0. TL;DR — the decisions that matter
+
+1. **We use Apple's actual SHARP weights (research-only use).** The checkpoint (`sharp_2572gikvuh.pt`) is under the *Apple Machine Learning Research Model License*: non-commercial research only. That fits this project's scope. Our quantized or converted versions count as "Model Derivatives": they must be labelled as modified, carry the AMLR attribution notice, and must not be redistributed outside research use (§3).
+2. **On-device generation is feasible.** A community port ([ML-Sharp-QNN](https://github.com/kjckangshifu/ML-Sharp-QNN)) already runs SHARP offline on a Snapdragon 8 Elite NPU, quantized to W8A16 (about 650 MB). It is heavy: about 600M parameters, and roughly 7 TMACs per photo [est], dominated by 36 ViT-L passes. It suits a one-off "generating…" step that takes seconds to tens of seconds, not real-time.
+3. **SHARP's output has a structure we can exploit for rendering.** It is not a free-form splat cloud: it is an image-aligned 768×768 grid × 2 layers (1,179,648 Gaussians) [code], viewed by a camera that only moves a few centimetres and always looks at a fixed point. So we can **sort once at generation time instead of every frame**, and drop splats the camera can never see. Per-frame sorting is the main cost of mobile splat renderers.
+4. **The `SceneGenerator` interface stays, but SHARP is the only generator we build.** That keeps the door open to experiments, such as a smaller student model or a classic layered-depth baseline for comparison, without designing around them now.
+5. **Pixel NPU access is uneven across Tensor generations.** LiteRT's Tensor NPU path (Tensor ML SDK, beta) supports Tensor G5/G6 (Pixel 10/11) only. Pixel 9 and earlier (G4 and older) will run on the **GPU** via LiteRT. Snapdragon uses its NPU via LiteRT's Qualcomm dispatch or QNN directly (§4).
+
+---
+
+## 1. How Apple does it: SHARP, dissected from the source
+
+### 1.1 Pipeline [code]
+
+```
+photo ──► EXIF focal length (35mm-equiv) → f_px
+  │        fallback 30 mm; if <10 mm assume physical focal ×8.4
+  ▼
+bilinear resize to 1536×1536 (aspect NOT preserved, align_corners=True), RGB in [0,1] sRGB
+  ▼
+Depth Pro–style Sliding Pyramid Network encoder
+  pyramid 1536 / 768 / 384
+  5×5 patches @384 (25% overlap) + 3×3 @384 (50% overlap) + 1 = 35 patches
+  → patch encoder: DINOv2-L/16 (24 layers, 1024-d, 16 heads), hooks at layers 5,11,17,23
+  → image encoder: second DINOv2-L/16 on the 384 global view
+  ▼
+DPT depth decoder → 2-LAYER DISPARITY (head replicated: visible surface + occluded surface)
+  depth = (f_px / width) / disparity       ← metric depth
+  ▼
+Initializer (stride 2 → 768×768 grid × 2 layers)
+  layer depth = max-pooled disparity (nearest surface in each 2×2 block)
+  base colour = 2×2 average of the image; base opacity = 0.5; base quaternion = identity
+  base scale  = depth · 2·stride / width  (≈ one pixel footprint)
+  depth normalised so min depth = 1 (global_scale undoes this at the end)
+  ▼
+Gaussian decoder (UNet/DPT, 128-d, GroupNorm), input = RGB + 2 disparity channels (dim_in=5)
+  + Depth Pro encoder features → 32-d feature map
+  ▼
+Head: 14 deltas per layer per pixel: xy(2) z(1) scale(3) quat(4) rgb(3) opacity(1)
+  ▼
+Composer
+  xy, z deltas scaled by 0.001 (small refinements); z in softplus-inverse-depth space
+  scale ∈ [0, 10] × base (sigmoid); colour sigmoid in sRGB → converted to LINEAR RGB
+  ▼
+unproject NDC → metric camera space (OpenCV: x right, y down, z forward)
+  ▼
+1,179,648 Gaussians, SH degree 0 (no view-dependent colour)
+```
+
+### 1.2 Rendering and camera: the "feel" [code]
+
+This part matters as much as the network for matching Apple's look:
+
+- **Renderer:** gsplat, classic 3DGS rasterisation. It **blends in linear RGB, then converts to sRGB**, with a 2D low-pass `eps2d` and a black background. (`save_ply` converts colours to sRGB only for compatibility with third-party viewers. We should keep linear and blend linear.)
+- **Camera model (`PinholeCameraModel`):** the eye moves in the z=0 plane, and the camera **always looks at a fixed focus point** at `max(2 m, 10th-percentile scene depth)`. That focus plane stays put while the foreground and background slide in opposite directions. This is the "portal / window" effect.
+- **Motion budget:** maximum lateral eye offset = `0.08 × (image diagonal / f) × min_depth`. In other words, the nearest content moves at most **8% of the image diagonal** on screen. Maximum dolly = `0.15 × min_depth`. Their demo trajectories (`swipe`, `shake`, `rotate`, `rotate_forward`) all stay within this budget. For a wallpaper we'll likely use a gentler default and tune it.
+- The 2-layer design is what fills **disocclusions**: layer 2 holds the surface hidden behind foreground edges, so moving the camera reveals plausible content instead of stretched pixels or holes. This is the main quality gap over simple depth-map parallax.
+
+### 1.3 What the product feature adds [web]
+
+iOS 26 Spatial Scenes (iPhone 12 and later) adds subject separation (the clock sits *behind* the subject, with "Adaptive Time"), motion-sensor-driven parallax, and a creation flow from the Photos share sheet and the Lock Screen editor. Reviewers say faces get little 3D sculpting. Whether the shipping iOS feature uses exactly this SHARP checkpoint is **not confirmed**. It is the closest public reference.
+
+### 1.4 Cost profile [est]
+
+| Part | Size | Compute per photo |
+|---|---|---|
+| Patch encoder ViT-L ×35 passes | ~304M params | ~6.7 TMAC |
+| Image encoder ViT-L ×1 | ~304M params | ~0.2 TMAC |
+| Depth decoder, Gaussian decoder, head | tens of M | high-res convs (768–1536²), memory-heavy |
+| **Total** | **~600M+ params, ~2.4 GB FP32, ~650 MB W8A16** | **~7 TMAC** |
+
+The no-overlap SPN mode (4×4+2×2+1 = 21 patches) cuts encoder cost by about 40%. The checkpoint was trained *with* overlap, so the quality cost has to be measured.
+
+---
+
+## 2. Android platform research
+
+| Topic | Finding | Use |
+|---|---|---|
+| Live wallpaper API | Android 16 adds `WallpaperDescription` / `WallpaperInstance`, so one service can have **different content per instance** (home vs lock). The picker uses this metadata for presentation. | One service, per-instance scenes, API-36-gated |
+| Pixel's own feature | "Cinematic" effect (Android 14 onward; in Android 16 it sits under Live effects next to Weather/Shape). Tensor-based subject/background split plus depth, moved with phone tilt. | Our baseline to beat, and the UX reference |
+| NPU access | **LiteRT** NPU path covers Google Tensor (Tensor ML SDK *beta*, Pixel 10 / G5 and G6), Qualcomm and MediaTek. NNAPI is deprecated. Qualcomm QNN direct is proven for SHARP. **ExecuTorch** has QNN, MediaTek, Vulkan and XNNPACK backends. | Phase-0 bake-off |
+| Pixel GPUs | Pixel 10 (G5) moved to an Imagination PowerVR GPU; Pixel 9 and earlier use Mali. | Test both; Vulkan compute portability matters |
+| Splat rendering on mobile | Vulkan compute renderers exist (e.g. SplatKit-android, MCGS). Sorting dominates frame time (one report: 75% of the frame). Sort-free weighted-sum rendering is another route. | We avoid per-frame sort (§5) |
+| Material 3 Expressive | `compose-material3` 1.4 stable has few Expressive APIs. **1.5.0 is in beta (Oct 2026)** and most Expressive components have graduated. | Build on 1.5.x |
+| Platform UX | Android 16: edge-to-edge enforced, predictive back on by default, `Notification.ProgressStyle` (progress-centric notifications). Android 15+: `mediaProcessing` foreground-service type. | Use all of these |
+| Model delivery | Not Play Store. Models are converted on a desktop and loaded onto the device (§4.5). | Keeps weights out of the APK |
+| API 35 vs 36 | `WallpaperDescription`/`WallpaperInstance` and `Notification.ProgressStyle` are API 36 only. `mediaProcessing` foreground-service type and enforced edge-to-edge exist from API 35. | Gate the 36-only features with fallbacks (§5.1, §4.3) |
+
+---
+
+## 3. Licensing: the gating decision
+
+| Component | License | Ship in a public app? |
+|---|---|---|
+| `ml-sharp` code | Apple Sample Code License (permissive, **no patent grant**) | Yes, with notice |
+| SHARP weights | Apple ML Research Model License (research-only; derivatives inherit it) | **No** |
+| Depth Pro weights | GitHub says sample-code license; HF tags conflict (`apple-ascl` vs `apple-amlr`), with an open discussion and no Apple answer | **Unclear**: get a written answer |
+| DINOv2 | Apache-2.0 | Yes |
+| Depth Anything 3: DA3-SMALL, DA3-BASE, DA3METRIC-LARGE, DA3MONO-LARGE | Apache-2.0 (other DA3 checkpoints are CC-BY-NC) | Yes |
+| MoGe-2 | MIT [web] | Yes (verify) |
+| UniDepth V2 | CC-BY-NC | No |
+
+**Chosen: option A.** This is a personal, research-only build. Compliance checklist:
+- Keep the APK and the repo free of weights; the model bundle stays on your own machines and devices.
+- Ship `LICENSE_MODEL` text plus the required notice ("Apple Machine Learning Research Model is licensed under the Apple Machine Learning Research Model License Agreement") in the app's About screen and the conversion tool.
+- Label converted models as modified (quantization, graph splitting).
+- Don't use Apple's name or logos to promote the project.
+- If the project's purpose ever changes (sharing builds publicly, commercial use), revisit B/C below first.
+
+Options B and C are kept below for reference only; they're out of scope for now.
+
+**Options:**
+
+- **A. Research / personal build.** Use the SHARP architecture with Apple's weights.
+- **B. Own weights, same architecture (shippable, high quality).** Reuse Apple's *code* and recipe, and train new weights:
+  - Backbone: initialise the SPN with DINOv2-L (Apache), or with DA3METRIC-LARGE as the depth teacher/backbone. Depth Pro is an option only if its weight license is confirmed.
+  - Training data is the hard part. It needs multi-view or 3D data with commercial-safe terms; many popular datasets (DL3DV, RealEstate10K-derived sets) don't qualify. The realistic route is **synthetic data**: render licensed or procedural 3D scenes from many cameras, plus permissively licensed captures.
+  - Cost: GPU-weeks to GPU-months, plus an ML engineer. This is the true "moonshot".
+  - We can also design it **mobile-first**: a smaller ViT (ViT-B or ViT-S, e.g. DA3-BASE/SMALL backbones), fewer patches, 1 MP splat grid. That gives 3–10× faster generation at some quality cost.
+- **C. Classic pipeline (shippable now, lower quality).** Permissive metric depth (DA3-BASE, MoGe-2) → foreground/background split → inpaint the background layer (e.g. LaMa, Apache-2.0) → 2-layer textured mesh (layered depth image). This is roughly what Pixel Cinematic does. It is cheap to generate and very cheap to render.
+
+**Decision:** A only.
+
+---
+
+## 4. On-device generation pipeline
+
+### 4.1 Runtime strategy
+
+**Primary: LiteRT** (`CompiledModel` API), because it's the one runtime that reaches the NPU on both Pixel (Tensor G5/G6) and Snapdragon, with GPU and CPU fallback from the same `.tflite` export.
+
+| Device | Backend | Notes |
+|---|---|---|
+| Pixel 10/11 (Tensor G5/G6) | LiteRT, Tensor NPU | Needs AOT compile with the **Tensor ML SDK (beta; access must be requested)**. Fall back to GPU if an op isn't supported. |
+| Pixel 8/9 (Tensor G3/G4) | LiteRT, GPU | No public NPU path. Expect slower generation (Phase 0 measures it). FP16. |
+| Snapdragon 8 Gen 2+ | LiteRT Qualcomm NPU dispatch; QNN direct as backup | ML-Sharp-QNN already proves W8A16 on HTP. |
+| Anything else | LiteRT CPU (XNNPACK) | Slow; for debugging. |
+
+Export with `litert-torch` (formerly ai-edge-torch). **ExecuTorch** is the Phase-0 alternative if LiteRT conversion of DINOv2-L or the decoders fights us.
+
+Phase-0 bake-off on the **Pixel 9**, comparing on the same device:
+1. LiteRT GPU, FP16 (expected winner).
+2. LiteRT CPU (XNNPACK) with dynamic-range int8 weights. The Tensor G4's big CPU cores might be competitive for some stages, and this sets the baseline.
+3. ExecuTorch Vulkan, only if LiteRT GPU conversion fails for DINOv2-L or the decoders.
+
+Pick by: runs correctly › total latency › peak memory (stay under about 3 GB so the system doesn't kill us) › fidelity against the desktop reference. Pixel 10 and Snapdragon NPU bundles stay in the design (the bundle manifest is per-SoC) but aren't built until there's hardware to test on.
+
+**Pixel 9 levers if GPU generation is too slow** (the target is set in §4.4):
+- Run the ViT one patch at a time (35 calls) with weights resident: steady memory, visible progress.
+- Opt-in "fast" mode using the no-overlap SPN (21 patches, about 40% less encoder compute); measure the quality loss.
+- Run the image-encoder ViT concurrently on the CPU while the GPU handles patches.
+- Keep the composer and post-processing in C++ on the CPU; they're cheap.
+
+### 4.2 Graph surgery (following the QNN port's lead)
+
+Split the monolith into static-shape stages. Do the glue in C++, not inside the graph:
+
+| Stage | Where | Notes |
+|---|---|---|
+| Decode, EXIF, crop, resize to 1536² | Kotlin/C++ | `ExifInterface` `FocalLengthIn35mmFilm`; Apple's 30 mm fallback |
+| Pyramid and 35-patch split | C++ | |
+| **Patch ViT** (batch 1, called 35×) | NPU, W8A16 | Static shape. Each call is one progress step, so progress is resumable |
+| Image ViT ×1 | NPU, W8A16 | |
+| Patch merge and SPN upsample/fuse | NPU or GPU | |
+| Depth decoder, Gaussian decoder, head | NPU or GPU, split to fit NPU memory | High-res convs: watch the activation footprint |
+| Composer and unprojection | C++ FP32 | softplus / inverse-depth math is precision-sensitive |
+| Post-process for rendering (§5.2) | C++ | prune, sort, pack |
+
+Quantization: W8A16 for the ViTs (FP16 fallback). Calibrate on about 200 representative phone photos. Accept a stage only if renders stay within an LPIPS budget of the FP32 desktop reference.
+
+**As implemented in `tools/convert` (v0)** [code]: four LiteRT stages, `patch_vit` (×35), `image_vit`, `depth_decoder` (SPN merge, upsample and fuse, plus the DPT decoder and disparity head) and `gaussian_decoder` (initializer feature input, decoder and delta head). Findings from the source:
+- The SPN merges block-5 and block-11 latents **only from the 25 full-resolution patches**, so the app keeps those for 25 calls and discards them for the other 10.
+- The `depth_decoder` → `gaussian_decoder` hand-off is large: 5 feature maps, the biggest 256 × 768² (**600 MB fp32, 300 MB fp16**). If it hurts peak memory on the Pixel 9, fuse the two stages or split the feature map per tile.
+- The pyramid downsamples (bilinear 0.5× and 0.25×, `align_corners=False`) are exact box filters, so they're trivial in C++.
+- `ai-edge-litert` / `litert-torch` ship no Windows wheels, so the conversion tool runs in WSL.
+
+**Desktop results (2026-11-02, teaser photo, litert-torch 0.10.0, torch 2.14.1)** [measured]:
+- The staged PyTorch pipeline is **bit-identical** to ml-sharp (max abs diff 0.0 on every Gaussian field).
+- Exported fp32 sizes: `patch_vit` 1.16 GB, `image_vit` 1.16 GB, `depth_decoder` 149 MB, `gaussian_decoder` 29 MB.
+- LiteRT (CPU/XNNPACK) vs PyTorch: ViT and depth outputs agree to a relative error of about 4e-6. Deltas: about 5e-5 relative, max 0.11 in rare pixels. Final Gaussians: positions, colours and opacities within 3e-5 relative. Quaternions show a max diff of 1.414 (√2) but a mean of 8e-5. That's most likely the sign/axis ambiguity when ml-sharp's unproject re-derives rotations by SVD (it warns about reflections), not a real error. To confirm, compare covariance matrices instead.
+- Desktop CPU memory per stage: `patch_vit` 3.2 GB, `depth_decoder` **6.8 GB**, `gaussian_decoder` 5.3 GB. The decoders at 1536²/768² are the memory problem, not the ViTs. On the Pixel 9 GPU (fp16) expect roughly half that, which is still over the 3 GB budget in §4.1. Tiling the decoders, or fusing them to avoid the hand-off, is the likely next step.
+- Desktop timing: 113 s PyTorch, 248 s LiteRT CPU (dev PC, 12 WSL threads). Not representative of the phone.
+
+### 4.3 Running it well on Android
+
+- Run in **WorkManager** as a long-running worker with a `mediaProcessing` foreground service (API 35+). On API 36, show a **`ProgressStyle` notification** (one segment per stage); on API 35, a standard determinate progress notification. The user can leave the app.
+- Make it **resumable**: checkpoint stage outputs to app cache, so the job survives process death.
+- Make it **thermal-aware**: watch `PowerManager.getThermalHeadroom()` and pause or throttle between ViT calls.
+- Load models with mmap, and only one stage at a time, to keep peak RAM well under 2 GB.
+- **Aspect ratio:** the user crops to the wallpaper aspect first (with a margin, §5.3), then we stretch to 1536². That matches SHARP's training behaviour, which also stretches.
+- Input: Ultra HDR and HEIC are decoded to 8-bit sRGB (SHARP's input). Re-applying the gain map is a later enhancement.
+
+### 4.4 Device tiers
+
+- **Tier 1**: NPU path. Tensor G5/G6, Snapdragon 8 Gen 2 or later. Target ≤ 15 s [est].
+- **Tier 2**: GPU path. Pixel 8/9 (Tensor G3/G4). **This is the primary target (Pixel 9).** Goal ≤ 60 s, acceptable ≤ 2 min [est; Phase 0 measures it], with a time estimate in the UI.
+- **Fallback for any device:** generate on the desktop with `ml-sharp`, then import the PLY (§5.4). Useful during development and for comparing against on-device output.
+
+### 4.5 Getting the model onto the phone
+
+There's no Play delivery, so:
+1. A desktop **conversion tool** (Python, in the repo, no weights committed): downloads `sharp_2572gikvuh.pt` from Apple's CDN, splits the graph into stages, exports to `.tflite`, calibrates and quantizes (W8A16), AOT-compiles per target (Tensor G5, Snapdragon), and writes a versioned **model bundle** (stage files + `manifest.json` with checksums, target SoC, precision, and the AMLR notice).
+2. Install the bundle on the phone via `adb push` into the app's external files directory, or via an in-app **"Import model bundle"** (Storage Access Framework picker). The app verifies checksums and SoC match.
+3. The app detects which bundle variant fits the device and shows it in Settings → Model.
+
+---
+
+## 5. Wallpaper renderer
+
+### 5.1 Engine
+
+- `WallpaperService` with a custom `Engine`. Renderer in C++ on **Vulkan** (GLES 3.2 fallback). The same renderer drives the in-app preview through `SurfaceView`.
+- **API 36:** use `onCreateEngine(WallpaperDescription)` so home and lock can show different scenes; persist per-instance content.
+- **API 35:** no per-instance API. Workaround: register **two `WallpaperService` components** (e.g. "Spatial — Home" and "Spatial — Lock"), each with its own selected scene. Android 14+ already lets lock and home use different live wallpapers.
+- Implement `onComputeColors()` → `WallpaperColors` from the source photo, so **Material You dynamic colour works** like any Pixel wallpaper.
+- Hooks: `onVisibilityChanged` (stop sensors and rendering when hidden); `onOffsetsChanged` (home-screen page parallax); `onZoomChanged` (the launcher zooms the wallpaper on app open and shade pull, which we map to a dolly); `onAmbientModeChanged` (AOD: static or dim frame).
+
+### 5.2 Making ~1.2M splats cheap: exploit the bounded camera
+
+1. **No per-frame sort.** The camera only translates within a small known box and looks at a fixed point, so back-to-front order barely changes. Sort once at generation time. Optionally pre-sort for a 3×3 grid of eye positions and pick the nearest index buffer.
+2. **Visibility pruning.** Remove splats with negligible opacity, and layer-2 splats that stay occluded from *every* reachable eye position (computable offline because the motion box is known). Expect a large cut [est 30–60%; to measure].
+3. **Packing:** position fp32, covariance 6×fp16, colour+opacity fp16. About 32 B per splat, so about 20–38 MB of VRAM.
+4. **Linear-light blending** into an fp16 target, then sRGB encode (fidelity matches SHARP).
+5. **Render on demand.** Only draw when the smoothed pose changes past a threshold; otherwise keep the last frame. Use `Surface.setFrameRate` (for example 60 Hz while moving), and render at 0 fps when still.
+6. **Battery-saver mode:** bake to a 2-layer textured mesh (as in option C) and render that. Turn this on automatically in Battery Saver.
+7. Render resolution: native vs 0.75× with an upscale. Decide by A/B on device.
+
+### 5.3 Camera and motion: replicating the feel
+
+- Port `PinholeCameraModel` exactly: the eye offset sits in the plane, with look-at = `max(2 m, q10 depth)` by default. The user can tap to set focus on the subject. ML Kit Subject Segmentation could auto-pick the focus as the median subject depth.
+- Motion budget: SHARP's 8% diagonal is the maximum; default around 3–5% [tune]; user slider "Depth intensity".
+- **Overscan:** scale the intrinsics so the frame at maximum offset never shows the scene's edge (no black borders). This is computed from the motion budget and is why the crop step adds a margin.
+- **Sensors:** `TYPE_GAME_ROTATION_VECTOR` (no magnetometer jitter). Map device tilt relative to a *slowly re-centring reference* (high-pass filter), so the scene settles wherever the user holds the phone. Use critically-damped spring smoothing and `SENSOR_DELAY_GAME` while visible; unregister when hidden.
+- Respect "Remove animations" (animator scale 0): keep the scene static.
+- **Platform limit:** a third-party wallpaper **cannot put the lock-screen clock behind the subject** (SystemUI draws it on top). iOS's clock occlusion is out of reach. Say so in the docs and don't promise it.
+
+### 5.4 Scene file format (`.spscene`)
+
+Header: version, generator ID and license tag, intrinsics, image size, focus range (near/q10/far), motion budget, colour space = linear. Then the packed, pruned, pre-sorted splats, optional pre-sort index sets, an optional baked mesh LOD, the thumbnail, cached `WallpaperColors`, and the source-photo URI. Also allow PLY import (the ml-sharp format) for desktop-generated scenes. This is useful for development and for Tier-3 devices.
+
+---
+
+## 6. App UX: Material 3 Expressive, Pixel conventions
+
+- Jetpack Compose with Material 3 1.5.x Expressive: dynamic colour, the expressive motion scheme, shape morphing, `LoadingIndicator` and wavy progress, a FAB menu, connected button groups. Edge-to-edge, predictive back, a themed (monochrome) icon, and support for large screens and foldables (Pixel Fold).
+- **Flows:**
+  1. **Onboarding:** one screen explaining the feature, then a "Model" card: shows whether a compatible bundle is installed, with an "Import model bundle" button and the AMLR notice.
+  2. **Library:** a grid of scenes with live-tilting thumbnails when focused; FAB "New scene"; per-item actions (set, edit, delete).
+  3. **Create:** system **Photo Picker** (no storage permission), then crop to screen aspect with a lock-screen clock and widget overlay, then **Generate** (expressive loading and staged progress; can be backgrounded, with a `ProgressStyle` notification).
+  4. **Editor and preview:** an interactive tilt preview with the real renderer. Controls: focus point (tap), depth intensity, motion sensitivity, zoom, and a "Simulate tilt" auto-play for preview on a desk.
+  5. **Apply:** use the system live-wallpaper preview (`ACTION_CHANGE_LIVE_WALLPAPER` with our component), so the user gets Pixel's native preview and the Home / Lock / Both choice. Per-instance content on API 36; on API 35, the app picks the home or lock service component (§5.1).
+  - **Share target:** "Spatial wallpaper" in the share sheet from Google Photos (mirrors the iOS Photos flow).
+  - **Settings:** battery behaviour, frame-rate cap, motion on home / lock / both, re-centring speed, and model management (size, delete).
+
+---
+
+## 7. Architecture
+
+```
+:app            Compose UI, navigation, ViewModels, Photo Picker, share target
+:wallpaper      WallpaperService/Engine, sensors, per-instance (WallpaperDescription) state
+:render         C++ Vulkan splat renderer + baked-mesh path (JNI), shared by app & wallpaper
+:generation     SceneGenerator interface
+   └─ sharp     staged LiteRT pipeline (NPU/GPU/CPU) + C++ pre/post, model-bundle loader
+tools/convert   desktop Python: download weights → split → export → quantize → AOT compile → bundle
+:sceneformat    .spscene read/write, PLY import, pruning/sorting/packing (C++ + Kotlin API)
+:data           Room DB of scenes, DataStore settings, model-pack manager
+:benchmark      Macrobenchmark + on-device ML/render microbenchmarks, golden-image tests
+```
+
+Kotlin, Coroutines/Flow, Hilt, Gradle version catalog. `targetSdk 36`, `compileSdk 36`, **`minSdk 35`**, with API-36 features gated. ABI: arm64-v8a only.
+
+---
+
+## 8. Quality bar: how we prove "rivals Apple"
+
+- **Golden references:** desktop `ml-sharp` FP32 → PLY → renders along fixed trajectories, using SHARP's own camera code.
+- **Per-stage numerical tests** (depth, Gaussian params, final renders) of the device output vs golden: PSNR, LPIPS, DISTS (the metrics SHARP reports).
+- **Test set** of about 200 photos: portraits, pets, food/macro, landscapes and sky, indoor, night, thin structures (hair, fences, leaves), reflections and glass, and images without EXIF (screenshots, downloads).
+- **Side-by-side** with iPhone (iOS 26) Spatial Scenes on the same photos, via screen recordings with matched tilt, plus Pixel Cinematic. Run a blind preference study.
+- **Performance budgets:** generation ≤ 15 s on Tier 1; wallpaper ≤ 3 ms GPU per frame while moving and 0 when still; no measurable battery delta over a static wallpaper in a typical day [targets].
+
+---
+
+## 9. Phased roadmap
+
+| Phase | Duration [est] | Deliverable | Exit criteria |
+|---|---|---|---|
+| **0. Feasibility spikes (Pixel 9)** | 2–3 wk | (a) conversion tool v0: SHARP exported to LiteRT and run on the Pixel 9 GPU, compared with CPU and (if needed) ExecuTorch Vulkan; (b) Vulkan splat renderer on Mali-G715 drawing a desktop-generated PLY in a wallpaper | End-to-end generation time and peak memory on Pixel 9; LPIPS vs the desktop reference; renderer GPU ms/frame and battery drain, full vs pruned splats |
+| **1. Experience first** | 4–6 wk | Wallpaper service, renderer, camera model, sensors, `.spscene`, PLY import, minimal app | Indistinguishable from the desktop gsplat render; battery budget met |
+| **2. On-device generation** | 4–6 wk | Staged pipeline, WorkManager, notifications, model-bundle import, NPU/GPU device tiers | Tier-1 target met; golden tests pass |
+| **3. UX** | 3–4 wk | Full M3 Expressive app, editor, share target, home/lock content (API 36 instances, API 35 two-service fallback), accessibility | UX review against Pixel patterns |
+| **4. Hardening** | 2–3 wk | Pixel 9 thermal behaviour and battery soak tests; other devices only when hardware is available | Daily-driver stable on the Pixel 9 |
+
+---
+
+## 10. Risks
+
+| Risk | Impact | Mitigation |
+|---|---|---|
+| Project scope drifts beyond research use | License breach | Re-check §3 before sharing builds or converted models |
+| Tensor ML SDK beta access not granted, or op coverage gaps | No NPU on Pixel; slower generation | GPU path works on all Pixels; split the graph around unsupported ops; ExecuTorch as alternative |
+| GPU-only generation on Pixel 8/9 too slow or memory-bound | Poor experience on older Pixels | Patch-by-patch execution; FP16; no-overlap SPN mode as an opt-in "fast" setting; desktop-import fallback |
+| Quantization degrades depth or disocclusions | Visible artifacts | Mixed precision; keep sensitive layers FP16; QAT if we train our own |
+| Always-on rendering drains the battery | Users uninstall | Render on demand, pruning, presort, baked-mesh mode |
+| Bundle/runtime version drift (LiteRT, Tensor SDK, QNN) | Model fails to load after an update | Version-pin the runtime; manifest records the toolchain versions; app refuses mismatched bundles with a clear message |
+| Android 16 wallpaper APIs still shifting | Rework | Gate behind API checks; follow the 16 QPR / 17 release notes |
+
+---
+
+## Sources
+
+- Code: <https://github.com/apple-aiml-research/ml-sharp> (read in full: `models/*`, `utils/camera.py`, `utils/gaussians.py`, `cli/*`, `LICENSE`, `LICENSE_MODEL`)
+- Paper: arXiv 2512.10685 (not reachable from the research sandbox; details here come from the code)
+- Android QNN port: <https://github.com/kjckangshifu/ML-Sharp-QNN>
+- Core ML / ONNX / web / MLX ports: <https://huggingface.co/pearsonkyle/Sharp-coreml>, <https://huggingface.co/pearsonkyle/Sharp-onnx>, <https://github.com/bring-shrubbery/ml-sharp-web>, <https://github.com/agg23/ml_sharp_mlx>
+- Depth Anything 3 licenses: <https://github.com/ByteDance-Seed/Depth-Anything-3>
+- Depth Pro license question: <https://github.com/apple/ml-depth-pro/blob/main/LICENSE>, <https://huggingface.co/apple/DepthPro/discussions/13>
+- LiteRT NPU and Tensor SDK: <https://ai.google.dev/edge/litert/next/npu>, <https://ai.google.dev/edge/litert/next/tensor-sdk>, <https://developers.googleblog.com/google-tensor-sdk-beta-with-litert/>
+- Mobile splat rendering: <https://github.com/Xget7/splatkit-android>, <https://github.com/MouseChannel/MCGS>, <https://arxiv.org/pdf/2410.18931>
+- Material 3 releases: <https://developer.android.com/jetpack/androidx/releases/compose-material3>
+- iOS Spatial Scenes: <https://www.macrumors.com/how-to/ios-3d-lock-screen-effect-spatial-scenes/>, <https://www.cultofmac.com/how-to/spatial-scenes>
+- Pixel Cinematic / Android 16 effects: <https://www.androidauthority.com/android-cinematic-wallpapers-3328906/>, <https://www.phonearena.com/news/android-16-allows-you-to-check-local-weather-using-wallpaper_id170727>

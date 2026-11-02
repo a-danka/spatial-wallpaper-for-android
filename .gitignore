@@ -1,0 +1,21 @@
+# Model weights and converted models never go in the repo (PLAN.md §3).
+*.pt
+*.pth
+*.tflite
+*.ply
+*.spscene
+tools/convert/build/
+tools/convert/bundles/
+*.log
+
+# Python
+.venv/
+__pycache__/
+*.egg-info/
+
+# Android
+.gradle/
+build/
+local.properties
+*.iml
+.idea/
