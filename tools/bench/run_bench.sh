@@ -2,6 +2,8 @@
 # Runs each SHARP stage on the phone in a fresh process and pulls the results.
 #
 #   tools/bench/run_bench.sh [accel=gpu] [precision=fp16] [stages...]
+#   CACHE=1 tools/bench/run_bench.sh ...    # cold load, then warm load from the GPU cache
+#   BUNDLE=sharp-fp16-gpu tools/bench/run_bench.sh ...   # another bundle under tools/convert/bundles
 #
 # Needs: the phone on adb, the benchmark APK built
 # (./gradlew :benchmark:assembleRelease) and a bundle from `spconv bundle`.
@@ -19,10 +21,10 @@ PRECISION="${2:-fp16}"
 shift $(( $# > 2 ? 2 : $# ))
 STAGES=("${@:-patch_vit image_vit depth_decoder gaussian_decoder}")
 STAGES=(${STAGES[@]})
-BUNDLE=sharp-fp32-gpu
+BUNDLE="${BUNDLE:-sharp-fp32-gpu}"
 BUNDLE_DIR="$ROOT/tools/convert/bundles/$BUNDLE"
 DEVICE_FILES="/sdcard/Android/data/$PKG/files"
-OUT="$ROOT/tools/bench/results/$(date +%Y%m%d-%H%M%S)-$ACCEL-$PRECISION"
+OUT="$ROOT/tools/bench/results/$(date +%Y%m%d-%H%M%S)-$BUNDLE-$ACCEL-$PRECISION"
 
 "$ADB" install -r -g "$(host_path "$ROOT/benchmark/build/outputs/apk/release/benchmark-release.apk")" >/dev/null
 # The app creates its own model/result directories (ones adb's shell user creates
@@ -44,24 +46,37 @@ for stage in "${STAGES[@]}"; do
     fi
 done
 
+# CACHE=1: serialize compiled GPU programs and weights. The cache is wiped first,
+# so pass 1 measures a cold load (and fills it) and later passes a warm one.
+CACHE="${CACHE:-0}"
+PASSES="${PASSES:-$([[ "$CACHE" == 1 ]] && echo 2 || echo 1)}"
+if [[ "$CACHE" == 1 ]]; then
+    "$ADB" shell rm -rf "$DEVICE_FILES/gpu_cache"
+    OUT="$OUT-cache"
+fi
+
 mkdir -p "$OUT"
-for stage in "${STAGES[@]}"; do
-    result="$DEVICE_FILES/results/$stage-$ACCEL-$PRECISION.json"
-    "$ADB" shell rm -f "$result"
-    "$ADB" shell am force-stop "$PKG"
-    sleep 5  # let the GPU and memory settle between stages
-    echo "== $stage ($ACCEL, $PRECISION)"
-    "$ADB" shell am start -W -n "$PKG/.BenchActivity" \
-        --es stage "$stage" --es accel "$ACCEL" --es precision "$PRECISION" --ei runs 3 >/dev/null
-    for _ in $(seq 1 600); do
-        "$ADB" shell test -f "$result" && break
-        sleep 2
+for pass in $(seq 1 "$PASSES"); do
+    for stage in "${STAGES[@]}"; do
+        tag=$([[ "$CACHE" == 1 ]] && echo "-cache-pass$pass" || true)
+        result="$DEVICE_FILES/results/$stage-$ACCEL-$PRECISION$tag.json"
+        "$ADB" shell rm -f "$result"
+        "$ADB" shell am force-stop "$PKG"
+        sleep 5  # let the GPU and memory settle between stages
+        echo "== $stage ($ACCEL, $PRECISION$tag)"
+        "$ADB" shell am start -W -n "$PKG/.BenchActivity" \
+            --es stage "$stage" --es accel "$ACCEL" --es precision "$PRECISION" --ei runs 3 \
+            --ez cache "$([[ "$CACHE" == 1 ]] && echo true || echo false)" --es tag "$tag" >/dev/null
+        for _ in $(seq 1 600); do
+            "$ADB" shell test -f "$result" && break
+            sleep 2
+        done
+        if "$ADB" pull "$result" "$(host_path "$OUT")/" >/dev/null 2>&1; then
+            cat "$OUT/$(basename "$result")"
+        else
+            echo "no result for $stage; last log lines:"
+            "$ADB" logcat -d -t 40 SpatialBench:V AndroidRuntime:E libc:F '*:S'
+        fi
     done
-    if "$ADB" pull "$result" "$(host_path "$OUT")/" >/dev/null 2>&1; then
-        cat "$OUT/$(basename "$result")"
-    else
-        echo "no result for $stage; last log lines:"
-        "$ADB" logcat -d -t 40 SpatialBench:V AndroidRuntime:E libc:F '*:S'
-    fi
 done
 echo "results in $OUT"

@@ -31,6 +31,7 @@ def write_bundle(
     layout: SpnLayout,
     checkpoint: Path,
     target: str,
+    weights: str = "fp32",
 ) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
     license_file = find_license_model()
@@ -49,7 +50,7 @@ def write_bundle(
                 "file": dst.name,
                 "sha256": sha256_file(dst),
                 "bytes": dst.stat().st_size,
-                "precision": "fp32",
+                "precision": weights,
                 "inputs": [list(t.shape) for t in sample_inputs(name, layout)],
                 "calls": layout.num_patches if name == "patch_vit" else 1,
             }
@@ -63,7 +64,8 @@ def write_bundle(
             "source_sha256": sha256_file(checkpoint),
             "license": "Apple Machine Learning Research Model License (research use only)",
             "notice": AMLR_NOTICE,
-            "modified": "Graph split into 4 stages and converted to LiteRT by spconv.",
+            "modified": "Graph split into 4 stages and converted to LiteRT by spconv"
+            + (", weights cast to fp16." if weights == "fp16" else "."),
         },
         "target": target,
         "layout": {"overlap": layout.padding > 0, "n0": layout.n0, "n1": layout.n1, "padding": layout.padding},

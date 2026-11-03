@@ -22,7 +22,7 @@ from sharp.utils.io import load_rgb
 
 from . import AMLR_NOTICE
 from .bundle import write_bundle
-from .litert import export_stage, run_stage_in_subprocess, torch_runner
+from .litert import cast_weights_fp16, export_stage, run_stage_in_subprocess, torch_runner
 from .model import download_checkpoint, load_predictor
 from .pipeline import (
     compare,
@@ -145,6 +145,15 @@ def cmd_verify(args: argparse.Namespace) -> None:
         print(f"\nwrote {args.ply}")
 
 
+def cmd_fp16(args: argparse.Namespace) -> None:
+    for name in args.stage or STAGE_NAMES:
+        src, dst = args.stages / f"{name}.tflite", args.out / f"{name}.tflite"
+        seconds = cast_weights_fp16(src, dst)
+        LOGGER.info(
+            "%s: %.0f MB -> %.0f MB in %.0f s", name, src.stat().st_size / 2**20, dst.stat().st_size / 2**20, seconds
+        )
+
+
 def cmd_memory(args: argparse.Namespace) -> None:
     from .memory import analyze
 
@@ -170,7 +179,7 @@ def cmd_memory(args: argparse.Namespace) -> None:
 def cmd_bundle(args: argparse.Namespace) -> None:
     predictor = _predictor(args)
     checkpoint = args.checkpoint or download_checkpoint()
-    path = write_bundle(args.stages, args.out, SpnLayout.of(predictor), checkpoint, args.target)
+    path = write_bundle(args.stages, args.out, SpnLayout.of(predictor), checkpoint, args.target, args.weights)
     print(f"wrote {path}\n{AMLR_NOTICE}")
 
 
@@ -199,6 +208,12 @@ def main() -> None:
     p.add_argument("--ply", type=Path, help="also save the LiteRT result as a PLY")
     p.set_defaults(fn=cmd_verify)
 
+    p = sub.add_parser("fp16", help="store exported stage weights as fp16")
+    p.add_argument("--stages", type=Path, default=HERE / "build" / "stages")
+    p.add_argument("--out", type=Path, default=HERE / "build" / "stages_fp16")
+    p.add_argument("--stage", action="append", choices=STAGE_NAMES, help="repeatable; default all")
+    p.set_defaults(fn=cmd_fp16)
+
     p = sub.add_parser("memory", help="estimate peak activation memory per stage")
     p.add_argument("--stage", action="append", choices=STAGE_NAMES, help="repeatable; default all")
     p.add_argument("--bytes", type=int, default=2, help="bytes per element (2 = fp16 as on the GPU)")
@@ -208,6 +223,7 @@ def main() -> None:
     p.add_argument("--stages", type=Path, default=HERE / "build" / "stages")
     p.add_argument("--out", type=Path, default=HERE / "bundles" / "sharp-fp32-gpu")
     p.add_argument("--target", default="generic-gpu", help="SoC/back-end tag the app matches on")
+    p.add_argument("--weights", choices=("fp32", "fp16"), default="fp32", help="weight storage of --stages")
     p.set_defaults(fn=cmd_bundle)
 
     args = parser.parse_args()

@@ -6,7 +6,7 @@ Target: Android 16 (API 36) as targetSdk, **minSdk 35 (Android 15)**. **Pixel fi
 
 **Scope decision (settled):** personal, research-only, non-commercial project. Uses Apple's SHARP weights under the Apple ML Research Model License (option A, §3). Not distributed on Play Store; built and sideloaded.
 
-Status: **Phase 0a: all 4 stages run on the Pixel 9 GPU.** Compute takes about 25 s per photo. Still open: model load/compile takes about 160 s (needs a cache), and `depth_decoder` uses 3.8 GB of GPU memory (needs tiling). See §4.2. Not yet done: an end-to-end on-device run with real data, a fidelity check on the phone, and quantization. Phase 0b (renderer) has not started; `tools/convert/build/ref.ply` is its test scene. Facts marked **[code]** were checked in the `ml-sharp` source. Facts marked **[web]** come from secondary sources. **[est]** marks my own estimates, which Phase 0 has to measure.
+Status: **Phase 0a: all 4 stages run on the Pixel 9 GPU.** Compute takes about 25 s per photo. Model load takes 18 s warm (fp16 weights + GPU cache). Still open: `depth_decoder` uses 3.8 GB of GPU memory (needs tiling). See §4.2. Not yet done: an end-to-end on-device run with real data, a fidelity check on the phone, and quantization. Phase 0b (renderer) has not started; `tools/convert/build/ref.ply` is its test scene. Facts marked **[code]** were checked in the `ml-sharp` source. Facts marked **[web]** come from secondary sources. **[est]** marks my own estimates, which Phase 0 has to measure.
 
 ---
 
@@ -211,10 +211,25 @@ The staged pipeline now matches ml-sharp to float rounding (positions, colours a
 | `gaussian_decoder` | 1 | 3.6 s | 3.6 s | 11.8 s | 2.1 GB | 2.4 GB |
 
 - **Compute is about 25 s per photo**, well inside the 60 s goal (§4.4), before the CPU glue (compose and unproject; not yet measured on the phone).
-- **Loading costs about 160 s**, and it dominates: kernel compilation plus fp32→fp16 weight conversion, mostly in the ViTs. Next: LiteRT's GPU program and weight cache (`GpuOptions.serializationDir`, `serializeProgramCache`, `serializeExternalTensors`), then re-measure warm loads. fp16 weights on disk would also halve the 2.4 GB of ViT files.
+- **Loading cost about 160 s with fp32 weights.** This is now fixed: see "Load time" below.
 - **`depth_decoder` is over the 3 GB budget at 3.8 GB of GPU memory**, 2.7× the liveness estimate above, because the delegate reuses memory less well than an ideal arena. Tiling its 768²/1536² tail (the fallback above) is now needed. The ViTs' peak PSS of about 3 GB happens only during load (fp32 weights being converted), and the cache should remove it.
 - Thermal headroom stayed at 0.54–0.59 across single stages. A full 35-patch sequence under sustained load hasn't been soaked yet.
 - Earlier attempts timed `run()` alone at 18 ms. LiteRT's GPU `run()` returns before the GPU finishes, so the benchmark now reads an output back to synchronise.
+
+**Load time (2026-11-03)** [measured]. The app should use **fp16 weights plus the GPU cache**:
+
+| Stage | fp32, cold | fp32 + cache, warm | fp16 weights, cold | **fp16 + cache, warm** |
+|---|---|---|---|---|
+| `patch_vit` | 79.8 s | 74.6 s | 15.1 s | **7.7 s** |
+| `image_vit` | 77.3 s | 48.2 s | 13.8 s | **7.7 s** |
+| `depth_decoder` | 25.5 s | 7.5 s | 4.7 s | **1.7 s** |
+| `gaussian_decoder` | 12.4 s | 3.3 s | 1.6 s | **0.6 s** |
+| **Total** | 195 s | 134 s | 35 s | **17.7 s** |
+
+- The GPU cache (`GpuOptions.serializationDir` + `modelCacheKey` + `serializeProgramCache` + `serializeExternalTensors`) skips kernel compilation and takes 1.4 GB on disk for all 4 stages. On its own it barely helped the ViTs. Logs showed a 37–45 s silent gap *before* the cache is read: the delegate processing 1.2 GB of fp32 weights on the CPU. Two things didn't help: `externalTensorsMode`, and loading from internal storage instead of FUSE-backed `Android/data`.
+- **fp16 weights** (`spconv fp16`: ai-edge-quantizer `FLOAT_CASTING`, weight-only with explicit DEQUANTIZE) remove that gap and halve the bundle to 1.3 GB. Run times are unchanged.
+- Accuracy cost (desktop, LiteRT CPU with fp32 compute, so this isolates the weight rounding): ViT/depth outputs about 3e-4 relative (up from 4e-6 with fp32 weights). Final Gaussians: positions 6.5e-4, colours 1.9e-4, opacities 6.8e-4 relative; maxima 7 cm, 0.009 and 0.04. The GPU already rounded weights to fp16 at load and computes in fp16, so the phone's numerics don't change. A render-based LPIPS check against the desktop reference is still owed.
+- Open: the ViTs' **transient** PSS peak during load is 3.7–4.0 GB. Watch it in the end-to-end run. Loading `image_vit` while `patch_vit` is still resident must be avoided.
 
 ### 4.3 Running it well on Android
 

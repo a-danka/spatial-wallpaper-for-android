@@ -54,6 +54,31 @@ def export_stage(module: nn.Module, sample_args: tuple[torch.Tensor, ...], path:
     return time.perf_counter() - t
 
 
+def cast_weights_fp16(src: Path, dst: Path) -> float:
+    """Store weights as fp16 with explicit DEQUANTIZE ops (TFLite float16 quantization).
+
+    Halves the file. The GPU delegate folds the DEQUANTIZE into fp16 weights, which
+    also cuts the CPU work it does on fp32 weights at load. Returns seconds taken.
+    """
+    from ai_edge_quantizer import algorithm_manager, qtyping, quantizer
+
+    t = time.perf_counter()
+    q = quantizer.Quantizer(str(src))
+    q.update_quantization_recipe(
+        regex=".*",
+        operation_name=qtyping.TFLOperationName.ALL_SUPPORTED,
+        op_config=qtyping.OpQuantizationConfig(
+            weight_tensor_config=qtyping.TensorQuantizationConfig(num_bits=16, dtype=qtyping.TensorDataType.FLOAT),
+            compute_precision=qtyping.ComputePrecision.FLOAT,
+            explicit_dequantize=True,
+        ),
+        algorithm_key=algorithm_manager.AlgorithmName.FLOAT_CASTING,
+    )
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    q.quantize().export_model(str(dst), overwrite=True)
+    return time.perf_counter() - t
+
+
 def load_runner(path: Path) -> StageRunner:
     """A stage runner backed by the LiteRT CPU interpreter."""
     model = converter().load(str(path))

@@ -42,6 +42,10 @@ class BenchActivity : Activity() {
         val precision = intent.getStringExtra("precision") ?: "fp16"
         val runs = intent.getIntExtra("runs", 3)
         val bundle = intent.getStringExtra("bundle") ?: "sharp-fp32-gpu"
+        val cache = intent.getBooleanExtra("cache", false)
+        val externalTensors = intent.getBooleanExtra("external_tensors", false)
+        val internal = intent.getBooleanExtra("internal", false)
+        val tag = intent.getStringExtra("tag").orEmpty()
 
         // The app must own these directories: ones adb's shell user creates under
         // Android/data aren't traversable by the app.
@@ -55,12 +59,13 @@ class BenchActivity : Activity() {
 
         thread(name = "bench") {
             val result = try {
-                benchmark(stage, accel, precision, runs, bundle)
+                benchmark(stage, accel, precision, runs, bundle, cache, externalTensors, internal)
             } catch (t: Throwable) {
                 Log.e(TAG, "benchmark failed", t)
                 JSONObject().put("stage", stage).put("accel", accel).put("error", t.toString())
             }
-            val out = File(getExternalFilesDir("results"), "$stage-$accel-$precision.json")
+            result.put("tag", tag)
+            val out = File(getExternalFilesDir("results"), "$stage-$accel-$precision$tag.json")
             out.writeText(result.toString(2))
             Log.i(TAG, "RESULT ${result}")
             runOnUiThread { log.append("\n${result.toString(2)}\n\nwrote $out") }
@@ -70,15 +75,34 @@ class BenchActivity : Activity() {
         }
     }
 
-    private fun benchmark(stage: String, accel: String, precision: String, runs: Int, bundle: String): JSONObject {
+    private fun benchmark(
+        stage: String,
+        accel: String,
+        precision: String,
+        runs: Int,
+        bundle: String,
+        cache: Boolean,
+        externalTensors: Boolean,
+        internal: Boolean,
+    ): JSONObject {
         val sizes = Stages.inputs[stage] ?: error("unknown stage $stage")
-        val model = File(getExternalFilesDir("models"), "$bundle/$stage.tflite")
-        require(model.exists()) { "missing $model (push the bundle first)" }
+        val pushed = File(getExternalFilesDir("models"), "$bundle/$stage.tflite")
+        require(pushed.exists()) { "missing $pushed (push the bundle first)" }
+        // Android/data is served through FUSE; internal storage is plain ext4. Copying
+        // once (not timed) shows whether mmap over FUSE slows the load.
+        val model = if (!internal) pushed else File(filesDir, "models/$bundle/$stage.tflite").also {
+            if (it.length() != pushed.length()) {
+                status("$stage: copying model to internal storage")
+                it.parentFile!!.mkdirs()
+                pushed.copyTo(it, overwrite = true)
+            }
+        }
         val power = getSystemService(PowerManager::class.java)
         val sampler = MemorySampler().also { it.start() }
         val result = JSONObject()
             .put("stage", stage).put("accel", accel).put("precision", precision)
             .put("model_mb", model.length() / MB)
+            .put("model_storage", if (internal) "internal" else "external")
             .put("thermal_headroom_start", power.getThermalHeadroom(0).toDouble())
             .put("memory_before", memorySnapshot())
         status("$stage: loading on $accel ($precision)")
@@ -86,16 +110,31 @@ class BenchActivity : Activity() {
         val env = Environment.create()
         val options = CompiledModel.Options(if (accel == "cpu") Accelerator.CPU else Accelerator.GPU)
         if (accel != "cpu") {
+            // The cache holds compiled GPU programs and converted (fp16) weights, keyed
+            // by stage and model size, so a later load can skip compilation.
+            val cacheRoot = if (internal) File(filesDir, "gpu_cache") else getExternalFilesDir("gpu_cache")
+            val cacheDir = File(cacheRoot, "$bundle/$precision").apply { mkdirs() }
             options.gpuOptions = CompiledModel.GpuOptions(
                 precision = if (precision == "fp32") CompiledModel.GpuOptions.Precision.FP32
                 else CompiledModel.GpuOptions.Precision.FP16,
+                serializationDir = if (cache) cacheDir.absolutePath else null,
+                modelCacheKey = if (cache) "$stage-${model.length()}${if (externalTensors) "-ext" else ""}" else null,
+                serializeProgramCache = if (cache) true else null,
+                serializeExternalTensors = if (cache) true else null,
+                externalTensorsMode = if (externalTensors) true else null,
             )
+            result.put("cache", cache).put("external_tensors", externalTensors)
+            if (cache) result.put("cache_mb_before", dirSizeMb(cacheDir))
         }
         var t = SystemClock.elapsedRealtimeNanos()
         val compiled = CompiledModel.create(model.absolutePath, options, env)
         val inputs = compiled.createInputBuffers()
         val outputs = compiled.createOutputBuffers()
         result.put("load_ms", ms(t)).put("memory_after_load", memorySnapshot())
+        if (cache) {
+            val cacheRoot = if (internal) File(filesDir, "gpu_cache") else getExternalFilesDir("gpu_cache")
+            result.put("cache_mb_after", dirSizeMb(File(cacheRoot, "$bundle/$precision")))
+        }
 
         val random = Random(0)
         val filled = JSONArray()
@@ -144,6 +183,8 @@ class BenchActivity : Activity() {
         const val MB = 1024 * 1024
 
         fun ms(start: Long) = (SystemClock.elapsedRealtimeNanos() - start) / 1e6
+
+        fun dirSizeMb(dir: File) = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() } / MB
 
         /** Peak RSS from the kernel, and PSS by category (graphics = GPU buffers). */
         fun memorySnapshot(): JSONObject {
