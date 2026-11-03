@@ -23,6 +23,8 @@ from sharp.models import RGBGaussianPredictor
 from sharp.models.encoders.spn_encoder import merge
 from sharp.models.initializer import _rescale_depth
 
+from .vit4d import ViT4D
+
 VIT_RES = 384
 VIT_GRID = 24
 VIT_DIM = 1024
@@ -56,29 +58,25 @@ def _spn(predictor: RGBGaussianPredictor):
 
 
 class PatchViT(nn.Module):
-    """DINOv2-L patch encoder, one 384x384 patch per call."""
+    """DINOv2-L patch encoder, one 384x384 patch per call (4D-only form, see vit4d)."""
 
     def __init__(self, predictor: RGBGaussianPredictor):
         super().__init__()
         spn = _spn(predictor)
-        self.vit = spn.patch_encoder
         self.ids = spn.patch_intermediate_features_ids[:2]
+        self.vit = ViT4D(spn.patch_encoder, self.ids)
 
     def forward(self, patch: torch.Tensor):
-        enc, inter = self.vit(patch)
-        return (
-            enc,
-            self.vit.reshape_feature(inter[self.ids[0]]),
-            self.vit.reshape_feature(inter[self.ids[1]]),
-        )
+        enc, features = self.vit(patch)
+        return enc, features[self.ids[0]], features[self.ids[1]]
 
 
 class ImageViT(nn.Module):
-    """DINOv2-L image encoder on the 384x384 global view."""
+    """DINOv2-L image encoder on the 384x384 global view (4D-only form)."""
 
     def __init__(self, predictor: RGBGaussianPredictor):
         super().__init__()
-        self.vit = _spn(predictor).image_encoder
+        self.vit = ViT4D(_spn(predictor).image_encoder, None)
 
     def forward(self, image: torch.Tensor) -> torch.Tensor:
         return self.vit(image)[0]
@@ -146,7 +144,16 @@ class GaussianDecoder(nn.Module):
         depth, _ = _rescale_depth(depth)
         features_in = self.init.prepare_feature_input(image, depth)
         image_features = self.decoder(features_in, encodings=[f0, f1, f2, f3, f4])
-        return self.head(image_features).flatten(1, 2)
+        # DirectPredictionHead unflattens to [1, 14, 2, H, W] and back; the GPU delegate
+        # rejects 5D. Its output flattened over (attribute, layer) is exactly the two
+        # convolutions concatenated on channels.
+        return torch.cat(
+            (
+                self.head.geometry_prediction_head(image_features.geometry_features),
+                self.head.texture_prediction_head(image_features.texture_features),
+            ),
+            dim=1,
+        )
 
 
 STAGE_NAMES = ("patch_vit", "image_vit", "depth_decoder", "gaussian_decoder")

@@ -19,3 +19,4 @@ build/
 local.properties
 *.iml
 .idea/
+tools/bench/results/

@@ -6,7 +6,7 @@ Target: Android 16 (API 36) as targetSdk, **minSdk 35 (Android 15)**. **Pixel fi
 
 **Scope decision (settled):** personal, research-only, non-commercial project. Uses Apple's SHARP weights under the Apple ML Research Model License (option A, §3). Not distributed on Play Store; built and sideloaded.
 
-Status: **Phase 0a desktop part done.** `tools/convert` exports SHARP to 4 LiteRT stages that match PyTorch (§4.2), and builds a model bundle. Still to do: run it on the Pixel 9 GPU (needs the Android harness), quantization, and decoder memory. Phase 0b (renderer) has not started; `tools/convert/build/ref.ply` is its test scene. Facts marked **[code]** were checked in the `ml-sharp` source. Facts marked **[web]** come from secondary sources. **[est]** marks my own estimates, which Phase 0 has to measure.
+Status: **Phase 0a: all 4 stages run on the Pixel 9 GPU.** Compute takes about 25 s per photo. Still open: model load/compile takes about 160 s (needs a cache), and `depth_decoder` uses 3.8 GB of GPU memory (needs tiling). See §4.2. Not yet done: an end-to-end on-device run with real data, a fidelity check on the phone, and quantization. Phase 0b (renderer) has not started; `tools/convert/build/ref.ply` is its test scene. Facts marked **[code]** were checked in the `ml-sharp` source. Facts marked **[web]** come from secondary sources. **[est]** marks my own estimates, which Phase 0 has to measure.
 
 ---
 
@@ -191,8 +191,30 @@ Quantization: W8A16 for the ViTs (FP16 fallback). Calibrate on about 200 represe
 - The staged PyTorch pipeline is **bit-identical** to ml-sharp (max abs diff 0.0 on every Gaussian field).
 - Exported fp32 sizes: `patch_vit` 1.16 GB, `image_vit` 1.16 GB, `depth_decoder` 149 MB, `gaussian_decoder` 29 MB.
 - LiteRT (CPU/XNNPACK) vs PyTorch: ViT and depth outputs agree to a relative error of about 4e-6. Deltas: about 5e-5 relative, max 0.11 in rare pixels. Final Gaussians: positions, colours and opacities within 3e-5 relative. Quaternions show a max diff of 1.414 (√2) but a mean of 8e-5. That's most likely the sign/axis ambiguity when ml-sharp's unproject re-derives rotations by SVD (it warns about reflections), not a real error. To confirm, compare covariance matrices instead.
-- Desktop CPU memory per stage: `patch_vit` 3.2 GB, `depth_decoder` **6.8 GB**, `gaussian_decoder` 5.3 GB. The decoders at 1536²/768² are the memory problem, not the ViTs. On the Pixel 9 GPU (fp16) expect roughly half that, which is still over the 3 GB budget in §4.1. Tiling the decoders, or fusing them to avoid the hand-off, is the likely next step.
+- Desktop CPU (fp32, XNNPACK) peak memory per stage: `patch_vit` 3.2 GB, `depth_decoder` 6.8 GB, `gaussian_decoder` 5.3 GB. These numbers are inflated by fp32, XNNPACK's repacked copy of the weights, and its allocator. They are **not** a proxy for the phone.
+- Graph-level estimate (`spconv memory`, fp16, liveness-based) [est]: `patch_vit` about 0.6 GB (weights 622 MB, activations 12 MB); `depth_decoder` about 1.45 GB (weights 75 MB, inputs 97 MB, peak activations 1.28 GB); `gaussian_decoder` about 1.05 GB (weights 15 MB, inputs 441 MB, activations 598 MB). With one stage resident at a time, the expected peak is **about 1.5 GB, under the 3 GB budget**. The peak is in `depth_decoder`'s last fusion level: four 256×768² tensors (288 MB each) are alive at once, and the disparity head then makes a 128×1536² tensor (576 MB). **Fallback if the Pixel 9 measures over budget:** tile that tail (convolutions only, no norms, so tiles with a small halo give exact results), for a peak of roughly 0.5 GB. The Gaussian decoder's heads use GroupNorm, which needs whole-image statistics, so tiling them would need two passes.
 - Desktop timing: 113 s PyTorch, 248 s LiteRT CPU (dev PC, 12 WSL threads). Not representative of the phone.
+
+**GPU compatibility changes** [code]: the LiteRT GPU delegate rejects tensors above 4D. It also lowers `Linear` on `[1, N, C]` with N as the batch, which fails to compile. Two changes fixed this:
+- `spconv/vit4d.py` rewrites DINOv2 with tokens as `[1, C, 1, N]`: Linear becomes a 1×1 conv, LayerNorm reduces over channels, and attention stays 4D. Weights are shared.
+- `gaussian_decoder` concatenates the two head convs instead of going through 5D, which gives identical results.
+
+The staged pipeline now matches ml-sharp to float rounding (positions, colours and opacities within about 1e-5 relative) instead of bit-exactly.
+
+**Pixel 9 GPU results (2026-11-03, Android 17 / API 37, LiteRT 2.3.2, fp16, `tools/bench`)** [measured]:
+
+| Stage | Calls/photo | Run | Per photo | Load (compile) | GPU memory | Peak PSS |
+|---|---|---|---|---|---|---|
+| `patch_vit` | 35 | 0.52 s | **18.0 s** | 64.5 s | 0.64 GB | 3.1 GB (during load) |
+| `image_vit` | 1 | 0.52 s | 0.5 s | 61.6 s | 0.63 GB | 2.8 GB (during load) |
+| `depth_decoder` | 1 | 3.1 s | 3.1 s | 21.1 s | **3.8 GB** | **4.0 GB** |
+| `gaussian_decoder` | 1 | 3.6 s | 3.6 s | 11.8 s | 2.1 GB | 2.4 GB |
+
+- **Compute is about 25 s per photo**, well inside the 60 s goal (§4.4), before the CPU glue (compose and unproject; not yet measured on the phone).
+- **Loading costs about 160 s**, and it dominates: kernel compilation plus fp32→fp16 weight conversion, mostly in the ViTs. Next: LiteRT's GPU program and weight cache (`GpuOptions.serializationDir`, `serializeProgramCache`, `serializeExternalTensors`), then re-measure warm loads. fp16 weights on disk would also halve the 2.4 GB of ViT files.
+- **`depth_decoder` is over the 3 GB budget at 3.8 GB of GPU memory**, 2.7× the liveness estimate above, because the delegate reuses memory less well than an ideal arena. Tiling its 768²/1536² tail (the fallback above) is now needed. The ViTs' peak PSS of about 3 GB happens only during load (fp32 weights being converted), and the cache should remove it.
+- Thermal headroom stayed at 0.54–0.59 across single stages. A full 35-patch sequence under sustained load hasn't been soaked yet.
+- Earlier attempts timed `run()` alone at 18 ms. LiteRT's GPU `run()` returns before the GPU finishes, so the benchmark now reads an output back to synchronise.
 
 ### 4.3 Running it well on Android
 

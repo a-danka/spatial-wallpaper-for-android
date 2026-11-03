@@ -145,6 +145,28 @@ def cmd_verify(args: argparse.Namespace) -> None:
         print(f"\nwrote {args.ply}")
 
 
+def cmd_memory(args: argparse.Namespace) -> None:
+    from .memory import analyze
+
+    predictor = _predictor(args)
+    layout = SpnLayout.of(predictor)
+    stages = build_stages(predictor)
+    mb = lambda b: f"{b / 2**20:.0f} MB"  # noqa: E731
+    for name in args.stage or STAGE_NAMES:
+        r = analyze(stages[name], sample_inputs(name, layout), bytes_per_element=args.bytes)
+        _print(
+            f"{name} ({args.bytes * 8}-bit activations)",
+            {
+                "weights": mb(r.weights),
+                "inputs": mb(r.inputs),
+                "peak_activations": mb(r.peak_activations),
+                "peak_at": r.peak_at,
+                "live_at_peak": [f"{n} {list(s)} {mb(b)}" for n, s, b in r.live_at_peak],
+                "largest_tensors": [f"{n} {list(s)} {mb(b)}" for n, s, b in r.largest],
+            },
+        )
+
+
 def cmd_bundle(args: argparse.Namespace) -> None:
     predictor = _predictor(args)
     checkpoint = args.checkpoint or download_checkpoint()
@@ -176,6 +198,11 @@ def main() -> None:
     p.add_argument("--stages", type=Path, default=HERE / "build" / "stages")
     p.add_argument("--ply", type=Path, help="also save the LiteRT result as a PLY")
     p.set_defaults(fn=cmd_verify)
+
+    p = sub.add_parser("memory", help="estimate peak activation memory per stage")
+    p.add_argument("--stage", action="append", choices=STAGE_NAMES, help="repeatable; default all")
+    p.add_argument("--bytes", type=int, default=2, help="bytes per element (2 = fp16 as on the GPU)")
+    p.set_defaults(fn=cmd_memory)
 
     p = sub.add_parser("bundle")
     p.add_argument("--stages", type=Path, default=HERE / "build" / "stages")
