@@ -6,7 +6,7 @@ Target: Android 16 (API 36) as targetSdk, **minSdk 35 (Android 15)**. **Pixel fi
 
 **Scope decision (settled):** personal, research-only, non-commercial project. Uses Apple's SHARP weights under the Apple ML Research Model License (option A, §3). Not distributed on Play Store; built and sideloaded.
 
-Status: **Phase 0a: all 5 stages run on the Pixel 9 GPU.** A photo takes about 40 s warm: 14.6 s of model loads plus 24.8 s of compute. Every decoder stage stays under 2 GB. Loads were slow only when the app fell off the big CPU cores. A `mediaProcessing` foreground service with the screen off keeps them fast (about 7 s per ViT with ADPF). See §4.2. Not yet done: an end-to-end on-device run with real data, a fidelity check on the phone, and quantization. **Phase 0b started:** a Vulkan splat renderer draws the test scene on the Pixel 9 at 8.9 ms/frame (render scale 0.33, visually lossless). That's after compaction, oriented quads, 32 B splats, instanced strips, and pack-time occlusion pruning plus a screen crop (1.17M → 276k splats, 8.8 MB, 59 dB against the full scene). It is still above the 3 ms target. See §5.2. The wallpaper service is built but hasn't been tried as an actual wallpaper. Facts marked **[code]** were checked in the `ml-sharp` source. Facts marked **[web]** come from secondary sources. **[est]** marks my own estimates, which Phase 0 has to measure.
+Status: **Phase 0a: all 5 stages run on the Pixel 9 GPU.** A photo takes about 40 s warm: 14.6 s of model loads plus 24.8 s of compute. Every decoder stage stays under 2 GB. Loads were slow only when the app fell off the big CPU cores. A `mediaProcessing` foreground service with the screen off keeps them fast (about 7 s per ViT with ADPF). See §4.2. Not yet done: an end-to-end on-device run with real data, a fidelity check on the phone, and quantization. **Phase 0b started:** a Vulkan splat renderer draws the test scene on the Pixel 9 at 8.9 ms/frame (render scale 0.33, visually lossless). That's after compaction, oriented quads, 32 B splats, instanced strips, and pack-time occlusion pruning plus a screen crop (1.17M → 276k splats, 8.8 MB, 59 dB against the full scene). It is still above the 3 ms target. See §5.2. **Phase 1 started:** the wallpaper engine adds overscan from the depths at the image border, a render scale set from magnification, launcher page and zoom motion, and Material You colours (§5.3). It runs in the system preview but hasn't been set as the actual wallpaper yet. Facts marked **[code]** were checked in the `ml-sharp` source. Facts marked **[web]** come from secondary sources. **[est]** marks my own estimates, which Phase 0 has to measure.
 
 ---
 
@@ -376,6 +376,32 @@ Still open toward the §8 budget: about 7.6 ms of raster plus 1.3 ms of compute 
 - **Overscan:** scale the intrinsics so the frame at maximum offset never shows the scene's edge (no black borders). This is computed from the motion budget and is why the crop step adds a margin.
 - **Sensors:** `TYPE_GAME_ROTATION_VECTOR` (no magnetometer jitter). Map device tilt relative to a *slowly re-centring reference* (high-pass filter), so the scene settles wherever the user holds the phone. Use critically-damped spring smoothing and `SENSOR_DELAY_GAME` while visible; unregister when hidden.
 - Respect "Remove animations" (animator scale 0): keep the scene static.
+
+**Implemented in the wallpaper engine (2026-11-04)** [`SpatialWallpaperService.kt`, `SceneFraming.kt`; checked in the system live-wallpaper preview on the Pixel 9]:
+- **Overscan per axis, from the depths at the image border.** At load, the engine scans the splats that project within 4% of each source border and records their depth range. Lateral eye reach e shifts the border by f·e·max(1/near − 1/focus, 1/focus − 1/far) source px. A dolly back by b pulls it in by near/(near + b). The zoom is the smallest focal multiplier that keeps both off screen, plus 1%.
+  - On the test scene the bottom border is the table edge at 0.71 m, so vertical motion sets it: zoom 1.203.
+  - Using the scene-wide near depth and counting page parallax on both axes gave 1.30.
+  - Desktop check with the matching tile renderer, drawing coverage at all 18 extreme eyes (x ±0.75 L, y ±0.5 L, with and without the full dolly): at zoom 1 the bottom rows open up (coverage down to 0). At 1.203 every border row stays at 1.000. Interior pixels at 0.92 coverage occur at the centre eye too, so they belong to the scene.
+  - Not checked yet: whether a smaller zoom would also do.
+- **Render scale from magnification:** 1.1 framebuffer px per source px, clamped to 0.25–1. That gives 0.28 here (cover 3.24 × overscan 1.20).
+- **Motion sources:**
+  - tilt: 0.5 of SHARP's lateral budget;
+  - launcher pages: `onOffsetsChanged`, ±0.25 of the budget in x, only when the launcher reports more than one page;
+  - launcher zoom: `onZoomChanged`, mapped to a dolly back of up to 0.25 of the medial budget, following the launcher's own animation without a spring.
+  - With "Remove animations" on, the sensors aren't registered and offsets and zoom are ignored.
+- **Material You:** `onComputeColors` returns `WallpaperColors.fromBitmap` of a 48-cell-wide thumbnail cropped to the screen's aspect. The thumbnail composites every splat "over" in file order into the cell its centre projects to from the centre eye. It's computed off the main thread, followed by `notifyColorsChanged()`.
+- The engine loads `files/scenes/wallpaper.spscene` if it exists, otherwise `ref.spscene`.
+- **Set as the home wallpaper (Pixel Launcher, Android 17):**
+  - Page swipes deliver a smooth run of `onOffsetsChanged` calls (about 70 per swipe; `xStep` 1/3 or 1/2 depending on the page count), so page parallax animates without a spring.
+  - Opening the app drawer animates `onZoomChanged` up to 0.33.
+  - Pulling down the notification shade sends no zoom.
+  - After a page swipe no edge showed, and the launcher's themed colours followed the scene (warm beige and browns).
+  - Debug logging: `adb shell setprop log.tag.SpatialWallpaper VERBOSE`.
+- Not done yet:
+  - the lock screen (it's still the static image there);
+  - always-on display;
+  - per-instance scenes;
+  - storing the edge depths in the `.spscene` header instead of scanning at load.
 - **Platform limit:** a third-party wallpaper **cannot put the lock-screen clock behind the subject** (SystemUI draws it on top). iOS's clock occlusion is out of reach. Say so in the docs and don't promise it.
 
 ### 5.4 Scene file format (`.spscene`)

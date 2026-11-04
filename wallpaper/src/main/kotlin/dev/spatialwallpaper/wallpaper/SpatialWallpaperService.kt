@@ -1,9 +1,11 @@
 package dev.spatialwallpaper.wallpaper
 
+import android.app.WallpaperColors
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.provider.Settings
 import android.service.wallpaper.WallpaperService
 import android.util.Log
 import android.view.SurfaceHolder
@@ -12,8 +14,11 @@ import kotlin.math.abs
 import kotlin.math.exp
 
 /**
- * Phase 0b spike wallpaper: draws files/scenes/ref.spscene and moves the eye with the
- * phone's tilt (PLAN.md §5.3). Logs GPU time per frame under "SpatialWallpaper".
+ * Spatial wallpaper (PLAN.md §5): draws files/scenes/wallpaper.spscene (or ref.spscene)
+ * and moves the eye with
+ * the phone's tilt (§5.3), the launcher's page offset and its zoom (as a dolly back).
+ * The focal length is overscanned so no reachable eye shows the scene's edge. Renders
+ * only while the eye moves; logs GPU time per frame under "SpatialWallpaper".
  */
 class SpatialWallpaperService : WallpaperService() {
     override fun onCreateEngine(): Engine = SpatialEngine()
@@ -21,17 +26,30 @@ class SpatialWallpaperService : WallpaperService() {
     inner class SpatialEngine : Engine(), SensorEventListener {
         private val sensors = getSystemService(SensorManager::class.java)
         private val rotation = sensors.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
+        // The wallpaper's own scene if one was pushed, else the benchmark reference.
+        private val sceneFile = File(getExternalFilesDir("scenes"), "wallpaper.spscene")
+            .takeIf { it.exists() } ?: File(getExternalFilesDir("scenes"), "ref.spscene")
         private val camera = TiltCamera()
         private val gpuMs = ArrayList<Double>()
         private var lastFrameNs = 0L
+        private var geometry: SceneGeometry? = null
+        private var edges: EdgeDepths? = null
+        @Volatile private var colors: WallpaperColors? = null
+        @Volatile private var zoom = 1f
+        // adb shell setprop log.tag.SpatialWallpaper VERBOSE (read once per engine)
+        private val verbose = Log.isLoggable(TAG, Log.VERBOSE)
+
+        // "Remove animations" (animator duration scale 0): keep the scene still.
+        private val motionEnabled
+            get() = Settings.Global.getFloat(contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f
 
         private val render = RenderThread(
-            scenePath = File(getExternalFilesDir("scenes"), "ref.spscene").path,
+            scenePath = sceneFile.path,
             onFrame = { renderer, frameTimeNanos ->
                 val dt = if (lastFrameNs == 0L) 1f / 60f else ((frameTimeNanos - lastFrameNs) / 1e9f).coerceIn(0f, 0.1f)
                 lastFrameNs = frameTimeNanos
-                val moving = camera.step(dt, renderer.scene.maxLateral)
-                renderer.draw(camera.eyeX, camera.eyeY)
+                val moving = camera.step(dt, renderer.scene.maxLateral, renderer.scene.maxMedial)
+                renderer.draw(camera.eyeX, camera.eyeY, camera.eyeZ, zoom)
                 if (renderer.lastGpuMs >= 0) gpuMs.add(renderer.lastGpuMs)
                 if (gpuMs.size == 300) {
                     val sorted = gpuMs.sorted()
@@ -45,6 +63,17 @@ class SpatialWallpaperService : WallpaperService() {
             onError = { Log.e(TAG, "render failed", it) },
         )
 
+        override fun onCreate(surfaceHolder: SurfaceHolder) {
+            super.onCreate(surfaceHolder)
+            setOffsetNotificationsEnabled(true)
+            runCatching {
+                val scene = readSceneGeometry(sceneFile)
+                edges = edgeDepths(sceneFile, scene)
+                geometry = scene
+                Log.i(TAG, "scene edges: $edges")
+            }.onFailure { Log.e(TAG, "no scene", it) }
+        }
+
         override fun onSurfaceCreated(holder: SurfaceHolder) {
             render.surfaceCreated(holder.surface)
             render.requestFrames()  // first frame
@@ -52,6 +81,7 @@ class SpatialWallpaperService : WallpaperService() {
 
         override fun onSurfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
             render.surfaceChanged(holder.surface)
+            updateFraming(width, height)
             render.requestFrames()
         }
 
@@ -62,13 +92,28 @@ class SpatialWallpaperService : WallpaperService() {
         override fun onVisibilityChanged(visible: Boolean) {
             if (visible) {
                 camera.recentre()
-                sensors.registerListener(this, rotation, SensorManager.SENSOR_DELAY_GAME)
+                if (motionEnabled) sensors.registerListener(this, rotation, SensorManager.SENSOR_DELAY_GAME)
                 render.requestFrames()
             } else {
                 sensors.unregisterListener(this)
                 render.stopFrames()
             }
         }
+
+        /** Home-screen paging: xOffset runs 0..1 across the launcher's pages. */
+        override fun onOffsetsChanged(xOffset: Float, yOffset: Float, xStep: Float, yStep: Float, xPixels: Int, yPixels: Int) {
+            if (verbose) Log.v(TAG, "offsets x=$xOffset step=$xStep")
+            if (!motionEnabled || xStep <= 0f || xStep >= 1f) return  // single page: nothing to do
+            if (camera.setPage(2f * xOffset - 1f)) render.requestFrames()
+        }
+
+        /** The launcher zooms out (0 none, 1 full) when opening apps or the shade. */
+        override fun onZoomChanged(zoom: Float) {
+            if (verbose) Log.v(TAG, "zoom $zoom")
+            if (motionEnabled && camera.setZoomOut(zoom)) render.requestFrames()
+        }
+
+        override fun onComputeColors(): WallpaperColors? = colors
 
         override fun onSurfaceDestroyed(holder: SurfaceHolder) {
             sensors.unregisterListener(this)
@@ -85,6 +130,30 @@ class SpatialWallpaperService : WallpaperService() {
         }
 
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+
+        /** Overscan for this surface size, and Material You colours for its crop. */
+        private fun updateFraming(width: Int, height: Int) {
+            val scene = geometry ?: return
+            val z = overscanZoom(
+                scene, edges ?: return, width, height,
+                maxEyeX = camera.maxEyeXFraction * scene.maxLateral,
+                maxEyeY = camera.maxEyeYFraction * scene.maxLateral,
+                maxDollyBack = camera.maxDollyFraction * scene.maxMedial,
+            )
+            zoom = z
+            val scale = renderScaleFor(scene, width, height, z)
+            render.withRenderer { it.setRenderScale(scale) }
+            Log.i(TAG, "surface ${width}x$height: overscan zoom %.3f, render scale %.2f".format(z, scale))
+            val aspect = width / height.toFloat()
+            Thread {
+                runCatching {
+                    val thumbnail = sceneThumbnail(sceneFile, scene, aspect)
+                    colors = WallpaperColors.fromBitmap(thumbnail)
+                    thumbnail.recycle()
+                    notifyColorsChanged()
+                }.onFailure { Log.e(TAG, "colours failed", it) }
+            }.start()
+        }
     }
 
     companion object {
@@ -100,6 +169,10 @@ class SpatialWallpaperService : WallpaperService() {
 class TiltCamera(
     /** Fraction of SHARP's maximum lateral offset reached at full tilt (PLAN: 3-5% of 8%). */
     private val intensity: Float = 0.5f,
+    /** Extra lateral offset (same units) at the first / last launcher page. */
+    private val pageAmount: Float = 0.25f,
+    /** Fraction of SHARP's maximum medial offset the eye moves back at full launcher zoom. */
+    private val dollyAmount: Float = 0.25f,
     /** Tilt (radians) that maps to full offset. */
     private val fullTilt: Float = 0.35f,
     /** Seconds for the reference attitude to catch up with the phone. */
@@ -118,6 +191,33 @@ class TiltCamera(
         private set
     var eyeY = 0f
         private set
+    var eyeZ = 0f
+        private set
+    private var page = 0f
+    private var zoomOut = 0f
+
+    /** Largest eye offsets reachable, as fractions of SHARP's lateral budget (for overscan). */
+    val maxEyeXFraction get() = intensity + pageAmount
+    val maxEyeYFraction get() = intensity
+
+    /** Largest dolly back, as a fraction of SHARP's medial budget (for overscan). */
+    val maxDollyFraction get() = dollyAmount
+
+    /** Launcher page position, -1 (first) to 1 (last); returns true if it changed. */
+    fun setPage(position: Float): Boolean {
+        val p = position.coerceIn(-1f, 1f)
+        val changed = abs(p - page) > 1e-4f
+        page = p
+        return changed
+    }
+
+    /** Launcher zoom-out, 0 to 1; returns true if it changed. */
+    fun setZoomOut(amount: Float): Boolean {
+        val z = amount.coerceIn(0f, 1f)
+        val changed = abs(z - zoomOut) > 1e-4f
+        zoomOut = z
+        return changed
+    }
     private var velX = 0f
     private var velY = 0f
 
@@ -151,9 +251,11 @@ class TiltCamera(
     }
 
     /** Advances the spring by dt seconds; returns true while the eye is still moving. */
-    fun step(dt: Float, maxLateral: Float): Boolean {
-        val targetX = tiltX * intensity * maxLateral
+    fun step(dt: Float, maxLateral: Float, maxMedial: Float): Boolean {
+        val targetX = (tiltX * intensity + page * pageAmount) * maxLateral
         val targetY = tiltY * intensity * maxLateral
+        // The launcher already animates its zoom, so the dolly follows it directly.
+        eyeZ = -zoomOut * dollyAmount * maxMedial
         // Critically damped spring (semi-implicit Euler).
         velX += (stiffness * stiffness * (targetX - eyeX) - 2f * stiffness * velX) * dt
         velY += (stiffness * stiffness * (targetY - eyeY) - 2f * stiffness * velY) * dt
