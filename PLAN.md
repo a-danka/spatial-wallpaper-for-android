@@ -6,7 +6,7 @@ Target: Android 16 (API 36) as targetSdk, **minSdk 35 (Android 15)**. **Pixel fi
 
 **Scope decision (settled):** personal, research-only, non-commercial project. Uses Apple's SHARP weights under the Apple ML Research Model License (option A, §3). Not distributed on Play Store; built and sideloaded.
 
-Status: **Phase 0a: all 5 stages run on the Pixel 9 GPU.** A photo takes about 40 s warm: 14.6 s of model loads plus 24.8 s of compute. Every decoder stage stays under 2 GB. Loads were slow only when the app fell off the big CPU cores (screen off), so screen-off generation in a foreground service must be measured next. See §4.2. Not yet done: an end-to-end on-device run with real data, a fidelity check on the phone, and quantization. Phase 0b (renderer) has not started; `tools/convert/build/ref.ply` is its test scene. Facts marked **[code]** were checked in the `ml-sharp` source. Facts marked **[web]** come from secondary sources. **[est]** marks my own estimates, which Phase 0 has to measure.
+Status: **Phase 0a: all 5 stages run on the Pixel 9 GPU.** A photo takes about 40 s warm: 14.6 s of model loads plus 24.8 s of compute. Every decoder stage stays under 2 GB. Loads were slow only when the app fell off the big CPU cores. A `mediaProcessing` foreground service with the screen off keeps them fast (about 7 s per ViT with ADPF). See §4.2. Not yet done: an end-to-end on-device run with real data, a fidelity check on the phone, and quantization. Phase 0b (renderer) has not started; `tools/convert/build/ref.ply` is its test scene. Facts marked **[code]** were checked in the `ml-sharp` source. Facts marked **[web]** come from secondary sources. **[est]** marks my own estimates, which Phase 0 has to measure.
 
 ---
 
@@ -241,17 +241,26 @@ Every decoder stage is under 2 GB. The pipeline's memory peak is now the ViTs **
 
 - **Root cause of the slow, erratic loads (46–115 s): CPU placement, not LiteRT options.** A warm ViT load spends about 6 s of single-threaded CPU in `libLiteRtClGlAccelerator.so` re-preparing weights, even with the program cache (simpleperf: 86% of the load thread). In unattended benchmark runs the screen timed out and the lock screen came up. The app dropped out of `/top-app` and its threads were confined to the four Cortex-A520 little cores: simpleperf placed 100% of the load thread on CPUs 0–3. On those cores the same work took 45–100 s.
 - **Ruled out:** `externalTensorsMode`; internal storage instead of FUSE `Android/data`; `BUFFER` vs `TEXTURE_2D` weights; OpenGL and WebGPU backends (OpenGL and `BUFFER` also make runs 50–70% slower); fp16 vs fp32 weights. The PSS sampler (polling `/proc/self/smaps`) cost real time and is now opt-in.
-- **Implication for the app (§4.3):** generation runs in a WorkManager foreground service, usually with the screen off. That process is not `/top-app`. Before Phase 2:
-  - measure the load and compute under a `mediaProcessing` FGS with the screen off;
-  - put the loader on a `THREAD_PRIORITY_FOREGROUND`/`URGENT_DISPLAY`-class thread, or use an ADPF `PerformanceHintManager` session, so the scheduler places it on big cores;
-  - keep the compiled models alive across consecutive photos.
+- **Screen-off generation in a foreground service is fine** [measured 2026-11-04, `BenchService`, `tools/bench/service_bench.sh`]. A `mediaProcessing` FGS holding a partial wake lock, with the screen off, runs in the `/foreground` cpuset, not `/background`. Warm ViT loads and runs:
+
+  | Setup | `patch_vit` load | `image_vit` load | Run/call |
+  |---|---|---|---|
+  | Activity, screen on (`/top-app`) | 6.8 s | 6.4 s | 0.51 s |
+  | FGS, screen off (`/foreground`) | 8.2 s | 8.3 s | 0.51 s |
+  | FGS + `setThreadPriority(-4)` | 8.3 s | 8.2 s | 0.51 s |
+  | **FGS + ADPF hint session** | **7.1 s** | **7.2 s** | 0.51 s |
+
+  - The FGS costs about 1.5 s per ViT load and nothing on GPU run time.
+  - An ADPF `PerformanceHintManager` session on the loader thread wins back most of that (`setPreferPowerEfficiency(false)`, reporting overruns while it blocks). Thread priority does nothing. The app's generation worker should use ADPF.
+  - The 45–100 s loads came only from runs where the process was in `/background` (little cores). The app must never generate from a plain background worker without an FGS.
+  - Still to do: keep the compiled models alive across consecutive photos.
 - The GPU cache (`GpuOptions.serializationDir` + `modelCacheKey` + `serializeProgramCache` + `serializeExternalTensors`) halves warm loads and holds about 1.4 GB on disk (one `*_mldrift_program_cache.bin` per stage, ViTs about 580 MB each).
 - **Correction:** a 2026-11-03 run reported 15 s cold / 7.7 s warm ViT loads and credited fp16 weights. The bench script wasn't passing the bundle name, so it had loaded fp32 files, and the speed came from the screen being on. Results now record the model path and the cpuset.
 - fp16 weights (`spconv fp16`: ai-edge-quantizer `FLOAT_CASTING`, weight-only, explicit DEQUANTIZE) still halve the bundle to 1.3 GB with unchanged run times. Accuracy cost on the desktop (LiteRT CPU, fp32 compute, so this isolates the weight rounding): ViT/depth outputs about 3e-4 relative. Final Gaussians: positions 6.5e-4, colours 1.9e-4, opacities 6.8e-4 relative; maxima 7 cm, 0.009 and 0.04. The GPU already rounds weights to fp16 at load and computes in fp16. A render-based LPIPS check against the desktop reference is still owed.
 
 ### 4.3 Running it well on Android
 
-- Run in **WorkManager** as a long-running worker with a `mediaProcessing` foreground service (API 35+). On API 36, show a **`ProgressStyle` notification** (one segment per stage); on API 35, a standard determinate progress notification. The user can leave the app.
+- Run in **WorkManager** as a long-running worker with a `mediaProcessing` foreground service (API 35+). On API 36, show a **`ProgressStyle` notification** (one segment per stage); on API 35, a standard determinate progress notification. The user can leave the app. Measured on the Pixel 9: this keeps the process in `/foreground`, so screen-off generation stays fast (§4.2). Without the FGS, a background worker is confined to the little cores and ViT loads take 45–100 s. Add an **ADPF hint session** on the model-loading thread (about 13% faster loads).
 - Make it **resumable**: checkpoint stage outputs to app cache, so the job survives process death.
 - Make it **thermal-aware**: watch `PowerManager.getThermalHeadroom()` and pause or throttle between ViT calls.
 - Load models with mmap, and only one stage at a time, to keep peak RAM well under 2 GB.
