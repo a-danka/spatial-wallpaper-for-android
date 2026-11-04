@@ -51,6 +51,9 @@ spconv bundle --stages build/stages_fp16 --out bundles/sharp-fp16-gpu --weights 
 ```
 
 `ref.ply` is also the desktop-generated scene for the Phase 0b renderer spike.
+`spconv scene --occlusion-threshold 4` packs it for the renderer and drops splats
+whose contribution stays below 4/255 from every reachable eye (`spconv/prune.py`,
+CUDA recommended; about 3.5 min for the default 5 x 5 eye grid on a GTX 1650 Ti).
 
 To put a bundle on the phone and benchmark it, use [`tools/bench/run_bench.sh`](../bench/run_bench.sh). It installs the benchmark app, pushes only changed stage files, and runs each stage in a fresh process. The app must create its own folders under `Android/data`, so don't `adb push` a whole bundle directory by hand.
 

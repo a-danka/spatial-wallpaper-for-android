@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Measures the splat renderer's GPU time per frame on the phone (Phase 0b).
 #
-#   tools/bench/render_bench.sh [scene=tools/convert/build/ref.spscene] [intensity=0.5] [frames=600]
+#   [SCALE=0.33] tools/bench/render_bench.sh [scene=tools/convert/build/ref.spscene] [intensity=0.5] [frames=600]
+#
+# SCALE is the render scale (fraction of the screen resolution the splats are drawn at);
+# DEBUG selects a cost probe (1 cull all, 2 tiny quads, 3 flat fragments).
 #
 # Needs the wallpaper APK built (./gradlew :wallpaper:assembleRelease) and the phone
 # unlocked. Renders full screen along a circular eye path (RenderBenchActivity).
@@ -15,9 +18,11 @@ PKG=dev.spatialwallpaper.wallpaper
 SCENE="${1:-$ROOT/tools/convert/build/ref.spscene}"
 INTENSITY="${2:-0.5}"
 FRAMES="${3:-600}"
+SCALE="${SCALE:-1}"
+DEBUG="${DEBUG:-0}"  # cost probes, see SplatRenderer.setDebugMode
 DEVICE_FILES="/sdcard/Android/data/$PKG/files"
 NAME="$(basename "$SCENE")"
-TAG="-$(basename "$NAME" .spscene)-i$INTENSITY"
+TAG="-$(basename "$NAME" .spscene)-i$INTENSITY-s$SCALE-d$DEBUG"
 RESULT="$DEVICE_FILES/results/render$TAG.json"
 OUT="$ROOT/tools/bench/results/$(date +%Y%m%d-%H%M%S)-render$TAG"
 mkdir -p "$OUT"
@@ -41,7 +46,7 @@ fi
 "$ADB" shell input keyevent KEYCODE_WAKEUP
 sleep 3
 "$ADB" shell am start -n "$PKG/.RenderBenchActivity" --es scene "$NAME" --ef intensity "$INTENSITY" \
-    --ei frames "$FRAMES" --es tag "$TAG" >/dev/null
+    --ei frames "$FRAMES" --ef scale "$SCALE" --ei debug "$DEBUG" --es tag "$TAG" >/dev/null
 for _ in $(seq 1 120); do
     "$ADB" shell test -f "$RESULT" && break
     sleep 1

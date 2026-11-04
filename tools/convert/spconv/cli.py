@@ -194,7 +194,11 @@ def cmd_scene(args: argparse.Namespace) -> None:
 
     from .scene import write_scene
 
-    info = write_scene(args.ply, args.out)
+    aspect = None
+    if args.screen:
+        w, h = (float(v) for v in args.screen.split("x"))
+        aspect = w / h
+    info = write_scene(args.ply, args.out, args.occlusion_threshold / 255.0, args.occlusion_grid, aspect, log=print)
     _print(f"wrote {args.out}", dataclasses.asdict(info))
 
 
@@ -244,6 +248,12 @@ def main() -> None:
     p = sub.add_parser("scene", help="pack a PLY into a .spscene for the renderer")
     p.add_argument("--ply", type=Path, default=HERE / "build" / "ref.ply")
     p.add_argument("--out", type=Path, default=HERE / "build" / "ref.spscene")
+    p.add_argument(
+        "--occlusion-threshold", type=float, default=0.0,
+        help="drop splats whose largest contribution from any reachable eye is below this, in 1/255 units (0 = off)",
+    )
+    p.add_argument("--occlusion-grid", type=int, default=5, help="eyes per axis over the lateral motion box")
+    p.add_argument("--screen", help="WxH: also drop splats that never reach this screen's cover crop (e.g. 1080x2424)")
     p.set_defaults(fn=cmd_scene)
 
     p = sub.add_parser("bundle")

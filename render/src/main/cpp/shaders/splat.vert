@@ -1,7 +1,8 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
-// Two triangles per visible Gaussian from one indirect draw (vertex = 6 * splat +
-// corner) over the compacted, still back-to-front array. The quad spans the ellipse's
+// One 4-vertex triangle strip per visible Gaussian: an instanced indirect draw
+// (instance = splat, vertex = corner) over the compacted, still back-to-front array;
+// instances rasterise in order, so blending order is kept. The quad spans the ellipse's
 // own axes out to its alpha >= 1/255 extent (see splat_project.comp).
 
 #include "common.glsl"
@@ -13,12 +14,10 @@ layout(location = 1) out vec2 vOffset;  // pixel offset from the splat centre
 layout(location = 2) out vec3 vConic;   // inverse 2D covariance (a, b, c)
 layout(location = 3) flat out float vDebug;
 
-const vec2 kCorners[6] = vec2[](
-    vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(-1.0, 1.0),
-    vec2(-1.0, 1.0), vec2(1.0, -1.0), vec2(1.0, 1.0));
+const vec2 kCorners[4] = vec2[](vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(-1.0, 1.0), vec2(1.0, 1.0));
 
 void main() {
-    uint splat = uint(gl_VertexIndex) / 6u;
+    uint splat = uint(gl_InstanceIndex);
     Projected p = compact[splat];
     vec2 axis1 = p.centreAxis.zw;
     vec2 axis2 = normalize(vec2(-axis1.y, axis1.x)) * p.minorConic.x;
@@ -26,7 +25,7 @@ void main() {
         axis1 = normalize(axis1);
         axis2 = normalize(axis2);
     }
-    vec2 corner = kCorners[uint(gl_VertexIndex) - 6u * splat];
+    vec2 corner = kCorners[gl_VertexIndex];
     vec2 offset = corner.x * axis1 + corner.y * axis2;
     vec2 pixel = p.centreAxis.xy + offset;
     // Vulkan NDC: x right, y down, matching OpenCV pixel axes.

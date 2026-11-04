@@ -6,7 +6,7 @@ Target: Android 16 (API 36) as targetSdk, **minSdk 35 (Android 15)**. **Pixel fi
 
 **Scope decision (settled):** personal, research-only, non-commercial project. Uses Apple's SHARP weights under the Apple ML Research Model License (option A, §3). Not distributed on Play Store; built and sideloaded.
 
-Status: **Phase 0a: all 5 stages run on the Pixel 9 GPU.** A photo takes about 40 s warm: 14.6 s of model loads plus 24.8 s of compute. Every decoder stage stays under 2 GB. Loads were slow only when the app fell off the big CPU cores. A `mediaProcessing` foreground service with the screen off keeps them fast (about 7 s per ViT with ADPF). See §4.2. Not yet done: an end-to-end on-device run with real data, a fidelity check on the phone, and quantization. **Phase 0b started:** a Vulkan splat renderer draws the 1.17M-splat test scene on the Pixel 9 at 15.2 ms/frame (62 fps; render scale 0.33, visually lossless). That's after compaction, oriented quads and 32 B splats, and still above the 3 ms target. See §5.2. The wallpaper service is built but hasn't been tried as an actual wallpaper. Facts marked **[code]** were checked in the `ml-sharp` source. Facts marked **[web]** come from secondary sources. **[est]** marks my own estimates, which Phase 0 has to measure.
+Status: **Phase 0a: all 5 stages run on the Pixel 9 GPU.** A photo takes about 40 s warm: 14.6 s of model loads plus 24.8 s of compute. Every decoder stage stays under 2 GB. Loads were slow only when the app fell off the big CPU cores. A `mediaProcessing` foreground service with the screen off keeps them fast (about 7 s per ViT with ADPF). See §4.2. Not yet done: an end-to-end on-device run with real data, a fidelity check on the phone, and quantization. **Phase 0b started:** a Vulkan splat renderer draws the test scene on the Pixel 9 at 8.9 ms/frame (render scale 0.33, visually lossless). That's after compaction, oriented quads, 32 B splats, instanced strips, and pack-time occlusion pruning plus a screen crop (1.17M → 276k splats, 8.8 MB, 59 dB against the full scene). It is still above the 3 ms target. See §5.2. The wallpaper service is built but hasn't been tried as an actual wallpaper. Facts marked **[code]** were checked in the `ml-sharp` source. Facts marked **[web]** come from secondary sources. **[est]** marks my own estimates, which Phase 0 has to measure.
 
 ---
 
@@ -334,8 +334,37 @@ Cost probes at render scale 1 (GPU ms/frame): 68 normal; 11 with every splat cul
 
 At scale 1.0: 68.3 → 37.4 ms. **Image unchanged:** the static frame against the original renderer gives 63.0 dB PSNR, max pixel difference 7/255.
 
-Still open toward the §8 budget: about 10 ms of raster plus 5 ms of compute at scale 0.33. Next:
-- the offline occlusion pruning in item 2 above (the second layer is mostly hidden);
+**Occlusion pruning (2026-11-04)** [measured on desktop; `spconv scene --occlusion-threshold`, `spconv/prune.py`]:
+- **Method:** a CUDA tile renderer that matches the Vulkan one (same EWA projection, alpha rule and fixed file order) renders front to back from a grid of eyes covering the whole lateral motion box at intensity 1. It records each splat's largest contribution α·T to any pixel, and splats below a threshold are dropped. A 5×5 grid takes about 3.5 min on a GTX 1650 Ti. Quality is checked with the same renderer at 7–9 eye positions that were not in the grid, including box corners (8-bit sRGB PSNR against the full scene).
+- **The second layer is not "mostly hidden".** Only 1.5% of splats never contribute at all, and the median splat's best contribution is 0.35. But the splats that do drop out are large, and **cost follows screen area** (the renderer is fill-bound; about 99 blended fragments per source pixel at the centre eye). So the area cut is much bigger than the count cut:
+
+| Threshold (α·T) | Splats kept | Fragments kept | PSNR min / mean (dB) |
+|---|---|---|---|
+| 1/255 | 94.6% | 77.1% | 67.5 / 69.2 |
+| 4/255 | 90.9% | 61.4% | 55.0 / 56.8 |
+| 8/255 | 87.7% | 50.5% | 46.9 / 49.1 |
+| 16/255 | 83.1% | 38.5% | 38.3 / 40.2 |
+| 32/255 | 76.1% | 26.4% | 29.1 / 30.9 |
+
+  A 3×3 pruning grid already holds up at eyes off the grid; production uses 5×5. Up to 4/255 stays above 55 dB, which is not visible. 8/255 at 47 dB needs an LPIPS check before it can be the default.
+
+**Optimisation round 2 on the Pixel 9 (2026-11-04)** [measured, `SCALE=0.33 tools/bench/render_bench.sh`, intensity 0.5]:
+- **Correction to round 1:** at scale 0.33 the renderer is no longer fill-bound. Cost probes on the full scene: 5.2 ms compute only (all culled), 11.4 ms with 1 px quads, 15.5 ms normal. So about 6 ms went to per-splat geometry (vertex shading and tiling of about 245k quads) and only about 4 ms to fragments. That is why occlusion pruning alone gained less than its fragment cut suggested.
+- **Instanced strips:** one 4-vertex triangle strip per visible splat (`instanceCount` = visible), replacing 6 independent vertices. Instances rasterise in order, so blending order is unchanged. Geometry cost falls from about 6.2 to about 4 ms. (Round 1's "instancing made no difference" was measured at scale 1, where fill hid it.)
+- **Screen crop at pack time** (`spconv scene --screen 1080x2424`): the same tile pass only renders the part of the source image that the screen's cover fit shows, so splats that never reach it from any eye are dropped. Here that is the 21% "visible" fraction. The scene is then specific to that screen aspect; a foldable needs the union of its two aspects. Projection compute falls from 5.2 to 1.3 ms, and the file from 37.6 MB to **8.8 MB** (276k splats).
+
+| Scale 0.33, GPU ms/frame | 6-vertex quads | Instanced strips |
+|---|---|---|
+| full scene (1.17M) | 15.5 | 13.8 |
+| occlusion 1/255 | 14.7 | — |
+| occlusion 4/255 | 13.5 | 11.8 |
+| **occlusion 4/255 + screen crop (276k)** | — | **8.9** (p95 9.3) |
+
+Same final scene at scale 0.5: 10.9 ms; at scale 1.0: 23.7 ms (round 1: 37.4). **The image holds up on the phone:** a static centre-eye frame of the full scene against the pruned and cropped one gives 59.4 dB PSNR, max difference 9/255, 0.06% of pixels off by more than 2/255.
+
+Still open toward the §8 budget: about 7.6 ms of raster plus 1.3 ms of compute at scale 0.33. Next:
+- the remaining geometry cost: fewer, larger splats at pack time (merge splats that cover less than about 1 screen px), or a single-triangle footprint;
+- an LPIPS check before raising the occlusion threshold above 4/255;
 - per-scene render scale from on-screen grid density;
 - frame pacing: 30 Hz may be enough for tilt parallax;
 - measure on a portrait photo, where cover magnification is about 1× rather than 3.24×.

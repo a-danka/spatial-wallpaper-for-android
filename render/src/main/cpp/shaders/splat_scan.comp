@@ -45,8 +45,8 @@ void main() {
     }
 
     if (t == 1023u) {
-        args.vertexCount = 6u * sums[1023];
-        args.instanceCount = 1u;
+        args.vertexCount = 4u;  // one triangle strip per visible splat (splat.vert)
+        args.instanceCount = sums[1023];
         args.firstVertex = 0u;
         args.firstInstance = 0u;
     }

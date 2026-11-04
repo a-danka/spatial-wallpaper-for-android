@@ -512,7 +512,7 @@ std::string SplatRenderer::createPipeline() {
 
     VkPipelineVertexInputStateCreateInfo vertexInput{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
-    assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
     VkPipelineViewportStateCreateInfo viewport{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
     viewport.viewportCount = 1;
     viewport.scissorCount = 1;
@@ -607,7 +607,7 @@ FrameStats SplatRenderer::draw(float eyeX, float eyeY, float eyeZ, float zoom) {
             stats.projectMs = double(ts[1] - ts[0]) * timestampPeriodNs_ / 1e6;
         }
     }
-    if (frames_ > 0) stats.visible = int64_t(args_[0] / 6);
+    if (frames_ > 0) stats.visible = int64_t(args_[1]);
 
     uint32_t imageIndex = 0;
     VkResult acquire = vkAcquireNextImageKHR(device_, swapchain_, UINT64_MAX, acquired_, VK_NULL_HANDLE, &imageIndex);

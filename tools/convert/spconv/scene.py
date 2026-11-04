@@ -21,7 +21,8 @@ storage buffer as-is (std430, 2 x uvec4 = 32 bytes per splat):
 
 The camera only moves a few centimetres and always looks at the focus point, so a
 single back-to-front order by depth stays (nearly) valid for every frame and the
-renderer never sorts (PLAN.md §5.2).
+renderer never sorts (PLAN.md §5.2). For the same reason splats that stay hidden from
+every reachable eye can be dropped here (`occlusion_threshold`, see prune.py).
 """
 
 from __future__ import annotations
@@ -49,6 +50,7 @@ FP16_TARGET_MAX = 16384.0  # largest stored covariance entry, well inside fp16 r
 class SceneInfo:
     count: int
     pruned: int
+    occluded: int
     f_px: float
     width: int
     height: int
@@ -64,7 +66,20 @@ class SceneInfo:
     bytes: int
 
 
-def write_scene(ply: Path, out: Path) -> SceneInfo:
+def write_scene(
+    ply: Path,
+    out: Path,
+    occlusion_threshold: float = 0.0,
+    occlusion_grid: int = 5,
+    screen_aspect: float | None = None,
+    log=None,
+) -> SceneInfo:
+    """Packs `ply` into `out`. With occlusion_threshold > 0, also drops splats whose
+    contribution alpha * T never reaches it from any of occlusion_grid^2 eyes spanning
+    the full lateral motion box (needs the renderer-matching tile renderer in prune.py).
+    With screen_aspect (width / height), splats that never reach the part of the image
+    a screen of that shape shows (cover fit) are dropped too; the scene is then only
+    for screens of that aspect."""
     gaussians, meta = load_ply(ply)  # colours come back linear
     width, height = (int(v) for v in meta.resolution_px)
     f_px = float(meta.focal_length_px)
@@ -81,6 +96,23 @@ def write_scene(ply: Path, out: Path) -> SceneInfo:
 
     order = torch.argsort(means[:, 2], descending=True)  # back to front
     means, covs, opacities, colors = means[order], covs[order], opacities[order], colors[order]
+
+    occluded = 0
+    if occlusion_threshold > 0.0 or screen_aspect:
+        from .prune import Camera, eye_grid, max_contribution
+
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+        crop = Camera.cover_crop(width, height, screen_aspect) if screen_aspect else None
+        cam = Camera(width, height, f_px, max(MIN_DEPTH_FOCUS, focus_q), crop)
+        best = max_contribution(
+            *(t.float().to(device) for t in (means, covs, opacities, colors)),
+            cam,
+            eye_grid(float(max_offset[0]), occlusion_grid),
+            log=log,
+        ).cpu()
+        visible = best >= occlusion_threshold if occlusion_threshold > 0.0 else best > 0.0
+        occluded = int((~visible).sum())
+        means, covs, opacities, colors = means[visible], covs[visible], opacities[visible], colors[visible]
 
     c = covs.double().numpy()
     upper = np.stack((c[:, 0, 0], c[:, 0, 1], c[:, 0, 2], c[:, 1, 1], c[:, 1, 2], c[:, 2, 2]), axis=1)
@@ -129,6 +161,7 @@ def write_scene(ply: Path, out: Path) -> SceneInfo:
     return SceneInfo(
         count=n,
         pruned=int((~keep).sum()),
+        occluded=occluded,
         f_px=f_px,
         width=width,
         height=height,
