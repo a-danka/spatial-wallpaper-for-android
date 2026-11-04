@@ -13,13 +13,14 @@ find_program(GLSLC glslc REQUIRED HINTS
 set(SHADER_OUT "${CMAKE_CURRENT_BINARY_DIR}/shaders")
 file(MAKE_DIRECTORY "${SHADER_OUT}")
 set(SHADER_INCS)
-foreach(shader splat.vert splat.frag splat_project.comp)
+foreach(shader splat.vert splat.frag splat_project.comp splat_scan.comp splat_compact.comp)
     set(src "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}")
     set(out "${SHADER_OUT}/${shader}.inc")
     add_custom_command(
         OUTPUT "${out}"
-        COMMAND "${GLSLC}" -O --target-env=vulkan1.1 -mfmt=c -o "${out}" "${src}"
-        DEPENDS "${src}"
+        COMMAND "${GLSLC}" -O --target-env=vulkan1.1 -mfmt=c -I "${CMAKE_CURRENT_SOURCE_DIR}/shaders"
+                -o "${out}" "${src}"
+        DEPENDS "${src}" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/common.glsl"
         COMMENT "glslc ${shader}")
     list(APPEND SHADER_INCS "${out}")
 endforeach()

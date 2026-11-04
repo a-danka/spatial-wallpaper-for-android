@@ -21,10 +21,17 @@ constexpr uint32_t kFragSpv[] =
 constexpr uint32_t kProjectSpv[] =
 #include "splat_project.comp.inc"
     ;
+constexpr uint32_t kScanSpv[] =
+#include "splat_scan.comp.inc"
+    ;
+constexpr uint32_t kCompactSpv[] =
+#include "splat_compact.comp.inc"
+    ;
 
-constexpr size_t kSplatBytes = 64;      // 4 x vec4, see scene.py
-constexpr size_t kProjectedBytes = 32;  // see splat_project.comp
-constexpr uint32_t kProjectGroup = 256;
+constexpr size_t kSplatBytes = 32;      // .spscene v1, see scene.py
+constexpr size_t kProjectedBytes = 48;  // struct Projected, shaders/common.glsl
+constexpr uint32_t kProjectGroup = 256;   // kGroup, shaders/common.glsl
+constexpr uint32_t kBindings = 5;         // splats, projected, block counts, draw args, compact
 constexpr VkFormat kOffscreenFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
 constexpr VkShaderStageFlags kPushStages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
 
@@ -37,11 +44,38 @@ constexpr VkShaderStageFlags kPushStages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADE
         if (r_ != VK_SUCCESS) return std::string(#call) + " failed: " + std::to_string(r_); \
     } while (0)
 
+// Creates a buffer bound to fresh memory with the given properties.
+VkResult makeBuffer(VkDevice device, VkPhysicalDevice physical, VkDeviceSize size, VkBufferUsageFlags usage,
+                    VkMemoryPropertyFlags props, VkBuffer* buffer, VkDeviceMemory* memory) {
+    VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    bci.size = size;
+    bci.usage = usage;
+    VkResult r = vkCreateBuffer(device, &bci, nullptr, buffer);
+    if (r != VK_SUCCESS) return r;
+    VkMemoryRequirements req;
+    vkGetBufferMemoryRequirements(device, *buffer, &req);
+    VkPhysicalDeviceMemoryProperties memProps;
+    vkGetPhysicalDeviceMemoryProperties(physical, &memProps);
+    VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    mai.allocationSize = req.size;
+    mai.memoryTypeIndex = UINT32_MAX;
+    for (uint32_t i = 0; i < memProps.memoryTypeCount; ++i) {
+        if ((req.memoryTypeBits & (1u << i)) && (memProps.memoryTypes[i].propertyFlags & props) == props) {
+            mai.memoryTypeIndex = i;
+            break;
+        }
+    }
+    if (mai.memoryTypeIndex == UINT32_MAX) return VK_ERROR_FEATURE_NOT_PRESENT;
+    r = vkAllocateMemory(device, &mai, nullptr, memory);
+    if (r != VK_SUCCESS) return r;
+    return vkBindBufferMemory(device, *buffer, *memory, 0);
+}
+
 struct PushConstants {
     float view[16];       // column-major
     float intrinsics[4];  // fx, fy, cx, cy
     float viewport[4];    // width, height, eps2d, splat count
-    float debug[4];       // x: 0 normal, 1 cull all, 2 radius 1 px, 3 flat fragment
+    float debug[4];       // x: 0 normal, 1 cull all, 2 tiny quads, 3 flat fragment; y: 1 / covariance scale
 };
 
 uint32_t findMemoryType(VkPhysicalDevice physical, uint32_t bits, VkMemoryPropertyFlags flags) {
@@ -90,9 +124,9 @@ std::string SplatRenderer::init(ANativeWindow* window, const std::string& sceneP
         return "short header in " + scenePath;
     }
     std::memcpy(&header_, raw.data(), sizeof(header_));
-    if (std::memcmp(header_.magic, "SPSC", 4) != 0 || header_.version != 0) {
+    if (std::memcmp(header_.magic, "SPSC", 4) != 0 || header_.version != 1) {
         std::fclose(f);
-        return "not a v0 .spscene: " + scenePath;
+        return "not a v1 .spscene (re-run spconv scene): " + scenePath;
     }
     const VkDeviceSize splatBytes = VkDeviceSize(header_.count) * kSplatBytes;
 
@@ -221,26 +255,36 @@ std::string SplatRenderer::init(ANativeWindow* window, const std::string& sceneP
     vkFreeMemory(device_, stagingMemory, nullptr);
     LOGI("uploaded %u splats (%.0f MB)", header_.count, splatBytes / 1048576.0);
 
-    // Per-frame projection output, written by the compute pre-pass.
-    bci.size = VkDeviceSize(header_.count) * kProjectedBytes;
-    bci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
-    VK_TRY(vkCreateBuffer(device_, &bci, nullptr, &projectedBuffer_));
-    vkGetBufferMemoryRequirements(device_, projectedBuffer_, &req);
-    mai.allocationSize = req.size;
-    mai.memoryTypeIndex = findMemoryType(physical_, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    VK_TRY(vkAllocateMemory(device_, &mai, nullptr, &projectedMemory_));
-    VK_TRY(vkBindBufferMemory(device_, projectedBuffer_, projectedMemory_, 0));
+    // Per-frame compute outputs: projected splats (all), visible counts per workgroup
+    // (scanned in place into offsets), indirect draw arguments (host-visible, so the
+    // visible count can be reported), and the compacted visible splats.
+    const VkDeviceSize projectedBytes = VkDeviceSize(header_.count) * kProjectedBytes;
+    const uint32_t blocks = (header_.count + kProjectGroup - 1) / kProjectGroup;
+    VK_TRY(makeBuffer(device_, physical_, projectedBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &projectedBuffer_, &projectedMemory_));
+    VK_TRY(makeBuffer(device_, physical_, VkDeviceSize(blocks) * sizeof(uint32_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &blockBuffer_, &blockMemory_));
+    VK_TRY(makeBuffer(device_, physical_, 4 * sizeof(uint32_t),
+                      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
+                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &argsBuffer_,
+                      &argsMemory_));
+    VK_TRY(vkMapMemory(device_, argsMemory_, 0, VK_WHOLE_SIZE, 0, reinterpret_cast<void**>(&args_)));
+    VK_TRY(makeBuffer(device_, physical_, projectedBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &compactBuffer_, &compactMemory_));
 
-    // Descriptor set: binding 0 = splats (compute), 1 = projected (compute, vertex).
-    VkDescriptorSetLayoutBinding bindings[2] = {
+    // One descriptor set for all passes; bindings as in the shaders.
+    VkDescriptorSetLayoutBinding bindings[kBindings] = {
         {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
-        {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, kPushStages, nullptr},
+        {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+        {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+        {3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+        {4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, kPushStages, nullptr},
     };
     VkDescriptorSetLayoutCreateInfo dslci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    dslci.bindingCount = 2;
+    dslci.bindingCount = kBindings;
     dslci.pBindings = bindings;
     VK_TRY(vkCreateDescriptorSetLayout(device_, &dslci, nullptr, &setLayout_));
-    VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2};
+    VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kBindings};
     VkDescriptorPoolCreateInfo dpci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     dpci.maxSets = 1;
     dpci.poolSizeCount = 1;
@@ -251,9 +295,12 @@ std::string SplatRenderer::init(ANativeWindow* window, const std::string& sceneP
     dsai.descriptorSetCount = 1;
     dsai.pSetLayouts = &setLayout_;
     VK_TRY(vkAllocateDescriptorSets(device_, &dsai, &descriptorSet_));
-    VkDescriptorBufferInfo dbi[2] = {{splatBuffer_, 0, VK_WHOLE_SIZE}, {projectedBuffer_, 0, VK_WHOLE_SIZE}};
-    VkWriteDescriptorSet writes[2]{};
-    for (uint32_t b = 0; b < 2; ++b) {
+    VkDescriptorBufferInfo dbi[kBindings] = {
+        {splatBuffer_, 0, VK_WHOLE_SIZE},   {projectedBuffer_, 0, VK_WHOLE_SIZE}, {blockBuffer_, 0, VK_WHOLE_SIZE},
+        {argsBuffer_, 0, VK_WHOLE_SIZE}, {compactBuffer_, 0, VK_WHOLE_SIZE},
+    };
+    VkWriteDescriptorSet writes[kBindings]{};
+    for (uint32_t b = 0; b < kBindings; ++b) {
         writes[b].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         writes[b].dstSet = descriptorSet_;
         writes[b].dstBinding = b;
@@ -261,7 +308,7 @@ std::string SplatRenderer::init(ANativeWindow* window, const std::string& sceneP
         writes[b].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         writes[b].pBufferInfo = &dbi[b];
     }
-    vkUpdateDescriptorSets(device_, 2, writes, 0, nullptr);
+    vkUpdateDescriptorSets(device_, kBindings, writes, 0, nullptr);
 
     std::string err = createSwapchain();
     if (!err.empty()) return err;
@@ -510,19 +557,31 @@ std::string SplatRenderer::createPipeline() {
     vkDestroyShaderModule(device_, frag, nullptr);
     if (r != VK_SUCCESS) return "vkCreateGraphicsPipelines failed: " + std::to_string(r);
 
-    VkShaderModule project;
-    smci.codeSize = sizeof(kProjectSpv);
-    smci.pCode = kProjectSpv;
-    VK_TRY(vkCreateShaderModule(device_, &smci, nullptr, &project));
-    VkComputePipelineCreateInfo cpci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-    cpci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-    cpci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-    cpci.stage.module = project;
-    cpci.stage.pName = "main";
-    cpci.layout = pipelineLayout_;
-    r = vkCreateComputePipelines(device_, VK_NULL_HANDLE, 1, &cpci, nullptr, &projectPipeline_);
-    vkDestroyShaderModule(device_, project, nullptr);
-    if (r != VK_SUCCESS) return "vkCreateComputePipelines failed: " + std::to_string(r);
+    struct Compute {
+        const uint32_t* code;
+        size_t bytes;
+        VkPipeline* pipeline;
+    };
+    const Compute computes[] = {
+        {kProjectSpv, sizeof(kProjectSpv), &projectPipeline_},
+        {kScanSpv, sizeof(kScanSpv), &scanPipeline_},
+        {kCompactSpv, sizeof(kCompactSpv), &compactPipeline_},
+    };
+    for (const Compute& c : computes) {
+        VkShaderModule module;
+        smci.codeSize = c.bytes;
+        smci.pCode = c.code;
+        VK_TRY(vkCreateShaderModule(device_, &smci, nullptr, &module));
+        VkComputePipelineCreateInfo cpci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        cpci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        cpci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+        cpci.stage.module = module;
+        cpci.stage.pName = "main";
+        cpci.layout = pipelineLayout_;
+        r = vkCreateComputePipelines(device_, VK_NULL_HANDLE, 1, &cpci, nullptr, c.pipeline);
+        vkDestroyShaderModule(device_, module, nullptr);
+        if (r != VK_SUCCESS) return "vkCreateComputePipelines failed: " + std::to_string(r);
+    }
     return {};
 }
 
@@ -548,6 +607,7 @@ FrameStats SplatRenderer::draw(float eyeX, float eyeY, float eyeZ, float zoom) {
             stats.projectMs = double(ts[1] - ts[0]) * timestampPeriodNs_ / 1e6;
         }
     }
+    if (frames_ > 0) stats.visible = int64_t(args_[0] / 6);
 
     uint32_t imageIndex = 0;
     VkResult acquire = vkAcquireNextImageKHR(device_, swapchain_, UINT64_MAX, acquired_, VK_NULL_HANDLE, &imageIndex);
@@ -571,6 +631,7 @@ FrameStats SplatRenderer::draw(float eyeX, float eyeY, float eyeZ, float zoom) {
     pc.viewport[2] = 0.0f;  // eps2d: SHARP renders with no low-pass dilation
     pc.viewport[3] = float(header_.count);
     pc.debug[0] = float(debugMode_);
+    pc.debug[1] = 1.0f / header_.covScale;
 
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -580,20 +641,31 @@ FrameStats SplatRenderer::draw(float eyeX, float eyeY, float eyeZ, float zoom) {
         vkCmdResetQueryPool(commandBuffer_, queryPool_, 0, 3);
         vkCmdWriteTimestamp(commandBuffer_, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, queryPool_, 0);
     }
-    // Project every splat once, then let the vertex shader read the results.
-    vkCmdBindPipeline(commandBuffer_, VK_PIPELINE_BIND_POINT_COMPUTE, projectPipeline_);
+    // Project every splat once, scan the per-workgroup visible counts, then compact the
+    // visible ones in order; the draw reads only those, with its count from the scan.
+    const uint32_t blocks = (header_.count + kProjectGroup - 1) / kProjectGroup;
+    VkMemoryBarrier computeToCompute{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    computeToCompute.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    computeToCompute.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
     vkCmdBindDescriptorSets(commandBuffer_, VK_PIPELINE_BIND_POINT_COMPUTE, pipelineLayout_, 0, 1, &descriptorSet_,
                             0, nullptr);
     vkCmdPushConstants(commandBuffer_, pipelineLayout_, kPushStages, 0, sizeof(pc), &pc);
-    vkCmdDispatch(commandBuffer_, (header_.count + kProjectGroup - 1) / kProjectGroup, 1, 1);
-    VkBufferMemoryBarrier projected{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
-    projected.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-    projected.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-    projected.srcQueueFamilyIndex = projected.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    projected.buffer = projectedBuffer_;
-    projected.size = VK_WHOLE_SIZE;
-    vkCmdPipelineBarrier(commandBuffer_, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_VERTEX_SHADER_BIT, 0,
-                         0, nullptr, 1, &projected, 0, nullptr);
+    vkCmdBindPipeline(commandBuffer_, VK_PIPELINE_BIND_POINT_COMPUTE, projectPipeline_);
+    vkCmdDispatch(commandBuffer_, blocks, 1, 1);
+    vkCmdPipelineBarrier(commandBuffer_, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
+                         1, &computeToCompute, 0, nullptr, 0, nullptr);
+    vkCmdBindPipeline(commandBuffer_, VK_PIPELINE_BIND_POINT_COMPUTE, scanPipeline_);
+    vkCmdDispatch(commandBuffer_, 1, 1, 1);
+    vkCmdPipelineBarrier(commandBuffer_, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
+                         1, &computeToCompute, 0, nullptr, 0, nullptr);
+    vkCmdBindPipeline(commandBuffer_, VK_PIPELINE_BIND_POINT_COMPUTE, compactPipeline_);
+    vkCmdDispatch(commandBuffer_, blocks, 1, 1);
+    VkMemoryBarrier computeToDraw{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    computeToDraw.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    computeToDraw.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
+    vkCmdPipelineBarrier(commandBuffer_, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                         VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT, 0, 1,
+                         &computeToDraw, 0, nullptr, 0, nullptr);
     if (haveTimestamps_) {
         vkCmdWriteTimestamp(commandBuffer_, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, queryPool_, 1);
     }
@@ -613,7 +685,7 @@ FrameStats SplatRenderer::draw(float eyeX, float eyeY, float eyeZ, float zoom) {
     vkCmdBindPipeline(commandBuffer_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
     vkCmdBindDescriptorSets(commandBuffer_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout_, 0, 1, &descriptorSet_,
                             0, nullptr);
-    vkCmdDraw(commandBuffer_, 6 * header_.count, 1, 0, 0);
+    vkCmdDrawIndirect(commandBuffer_, argsBuffer_, 0, 1, 0);
     vkCmdEndRenderPass(commandBuffer_);
 
     // Upsample (bilinear) into the swapchain image; the sRGB format encodes on write.
@@ -644,6 +716,11 @@ FrameStats SplatRenderer::draw(float eyeX, float eyeY, float eyeZ, float zoom) {
     if (haveTimestamps_) {
         vkCmdWriteTimestamp(commandBuffer_, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, queryPool_, 2);
     }
+    VkMemoryBarrier toHost{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    toHost.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    toHost.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+    vkCmdPipelineBarrier(commandBuffer_, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1,
+                         &toHost, 0, nullptr, 0, nullptr);
     vkEndCommandBuffer(commandBuffer_);
 
     VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_TRANSFER_BIT;  // the blit writes the image
@@ -682,7 +759,9 @@ void SplatRenderer::destroy() {
     destroySwapchain();
     if (swapchain_) vkDestroySwapchainKHR(device_, swapchain_, nullptr);
     if (pipeline_) vkDestroyPipeline(device_, pipeline_, nullptr);
-    if (projectPipeline_) vkDestroyPipeline(device_, projectPipeline_, nullptr);
+    for (VkPipeline pl : {projectPipeline_, scanPipeline_, compactPipeline_}) {
+        if (pl) vkDestroyPipeline(device_, pl, nullptr);
+    }
     if (pipelineLayout_) vkDestroyPipelineLayout(device_, pipelineLayout_, nullptr);
     if (renderPass_) vkDestroyRenderPass(device_, renderPass_, nullptr);
     if (descriptorPool_) vkDestroyDescriptorPool(device_, descriptorPool_, nullptr);
@@ -691,6 +770,12 @@ void SplatRenderer::destroy() {
     if (splatMemory_) vkFreeMemory(device_, splatMemory_, nullptr);
     if (projectedBuffer_) vkDestroyBuffer(device_, projectedBuffer_, nullptr);
     if (projectedMemory_) vkFreeMemory(device_, projectedMemory_, nullptr);
+    for (VkBuffer b : {blockBuffer_, argsBuffer_, compactBuffer_}) {
+        if (b) vkDestroyBuffer(device_, b, nullptr);
+    }
+    for (VkDeviceMemory m : {blockMemory_, argsMemory_, compactMemory_}) {
+        if (m) vkFreeMemory(device_, m, nullptr);
+    }
     if (queryPool_) vkDestroyQueryPool(device_, queryPool_, nullptr);
     if (acquired_) vkDestroySemaphore(device_, acquired_, nullptr);
     if (rendered_) vkDestroySemaphore(device_, rendered_, nullptr);

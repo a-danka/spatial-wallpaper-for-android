@@ -1,22 +1,12 @@
 #version 450
-// Two triangles per Gaussian from one non-instanced draw (vertex = 6 * splat + corner),
-// in the presorted (back-to-front) order of the .spscene file. Mali handles millions
-// of 4-vertex instances poorly, so no instancing. splat_project.comp has already
-// projected each splat; this only places the 3-sigma quad corners.
+#extension GL_GOOGLE_include_directive : require
+// Two triangles per visible Gaussian from one indirect draw (vertex = 6 * splat +
+// corner) over the compacted, still back-to-front array. The quad spans the ellipse's
+// own axes out to its alpha >= 1/255 extent (see splat_project.comp).
 
-struct Projected {
-    vec4 centreRadiusA;  // centre (px), radius (px), conic a
-    vec4 bcColor;        // conic b, conic c, rgba as 4 x fp16
-};
+#include "common.glsl"
 
-layout(std430, set = 0, binding = 1) readonly buffer ProjectedSplats { Projected projected[]; };
-
-layout(push_constant) uniform Camera {
-    mat4 view;
-    vec4 intrinsics;
-    vec4 viewport;  // width, height, eps2d, splat count
-    vec4 debug;     // x: 0 normal, 1 cull all, 2 radius 1 px, 3 flat fragment
-} cam;
+layout(std430, set = 0, binding = 4) readonly buffer Compact { Projected compact[]; };
 
 layout(location = 0) out vec4 vColor;   // linear rgb, opacity
 layout(location = 1) out vec2 vOffset;  // pixel offset from the splat centre
@@ -29,19 +19,20 @@ const vec2 kCorners[6] = vec2[](
 
 void main() {
     uint splat = uint(gl_VertexIndex) / 6u;
-    Projected p = projected[splat];
-    float radius = p.centreRadiusA.z;
-    if (cam.debug.x == 2.0) radius = min(radius, 1.0);
-    if (radius <= 0.0 || cam.debug.x == 1.0) {
-        gl_Position = vec4(0.0, 0.0, 2.0, 1.0);  // culled: outside the clip volume
-        return;
+    Projected p = compact[splat];
+    vec2 axis1 = p.centreAxis.zw;
+    vec2 axis2 = normalize(vec2(-axis1.y, axis1.x)) * p.minorConic.x;
+    if (cam.debug.x == 2.0) {  // cost probe: tiny quads
+        axis1 = normalize(axis1);
+        axis2 = normalize(axis2);
     }
-    vec2 offset = kCorners[uint(gl_VertexIndex) - 6u * splat] * radius;
-    vec2 pixel = p.centreRadiusA.xy + offset;
+    vec2 corner = kCorners[uint(gl_VertexIndex) - 6u * splat];
+    vec2 offset = corner.x * axis1 + corner.y * axis2;
+    vec2 pixel = p.centreAxis.xy + offset;
     // Vulkan NDC: x right, y down, matching OpenCV pixel axes.
     gl_Position = vec4(pixel / cam.viewport.xy * 2.0 - 1.0, 0.0, 1.0);
     vOffset = offset;
+    vConic = p.minorConic.yzw;
+    vColor = vec4(unpackHalf2x16(floatBitsToUint(p.color.x)), unpackHalf2x16(floatBitsToUint(p.color.y)));
     vDebug = cam.debug.x;
-    vConic = vec3(p.centreRadiusA.w, p.bcColor.x, p.bcColor.y);
-    vColor = vec4(unpackHalf2x16(floatBitsToUint(p.bcColor.z)), unpackHalf2x16(floatBitsToUint(p.bcColor.w)));
 }

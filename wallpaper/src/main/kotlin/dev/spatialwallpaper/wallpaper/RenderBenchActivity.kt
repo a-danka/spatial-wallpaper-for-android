@@ -51,6 +51,7 @@ class RenderBenchActivity : Activity() {
         val gpuMs = ArrayList<Double>(frames)
         val cpuMs = ArrayList<Double>(frames)
         val projectMs = ArrayList<Double>(frames)
+        var visible = 0L
         var firstFrameNs = 0L
         var measureStartNs = 0L
         var frame = 0
@@ -76,6 +77,7 @@ class RenderBenchActivity : Activity() {
                     // lastGpuMs is the previous frame's GPU time.
                     if (renderer.lastGpuMs >= 0) gpuMs.add(renderer.lastGpuMs)
                     if (renderer.lastProjectMs >= 0) projectMs.add(renderer.lastProjectMs)
+                    visible = renderer.lastVisible
                     cpuMs.add(renderer.lastCpuMs)
                 }
                 val done = frame >= warmup + frames
@@ -83,6 +85,7 @@ class RenderBenchActivity : Activity() {
                     val seconds = (frameTimeNanos - measureStartNs) / 1e9
                     val result = summarize(renderer.scene.toString(), gpuMs, cpuMs, frames / seconds)
                         .put("project_ms_mean", if (projectMs.isEmpty()) -1.0 else projectMs.average())
+                        .put("visible_splats", visible)
                         .put("intensity", intensity).put("zoom", zoom).put("debug", debugMode).put("render_scale", renderScale).put("tag", tag)
                         .put("startup_to_first_frame_ms", loadMs)
                         .put("framebuffer", "${renderer.scene.framebufferWidth}x${renderer.scene.framebufferHeight}")

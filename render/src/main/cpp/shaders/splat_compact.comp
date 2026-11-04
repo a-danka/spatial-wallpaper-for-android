@@ -1,0 +1,34 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Pass 3 of 3: copies the visible projected splats into a dense array, keeping their
+// back-to-front order (workgroup offset from the scan + rank within the workgroup).
+
+#include "common.glsl"
+
+layout(local_size_x = 256) in;
+
+layout(std430, set = 0, binding = 1) readonly buffer ProjectedSplats { Projected projected[]; };
+layout(std430, set = 0, binding = 2) readonly buffer BlockOffsets { uint blockOffsets[]; };
+layout(std430, set = 0, binding = 4) writeonly buffer Compact { Projected compact[]; };
+
+shared uint ranks[256];
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    uint t = gl_LocalInvocationIndex;
+    Projected p;
+    bool visible = false;
+    if (i < uint(cam.viewport.w)) {
+        p = projected[i];
+        visible = p.color.z > 0.0;
+    }
+    ranks[t] = visible ? 1u : 0u;
+    barrier();
+    for (uint offset = 1u; offset < 256u; offset <<= 1) {
+        uint add = t >= offset ? ranks[t - offset] : 0u;
+        barrier();
+        ranks[t] += add;
+        barrier();
+    }
+    if (visible) compact[blockOffsets[gl_WorkGroupID.x] + ranks[t] - 1u] = p;
+}

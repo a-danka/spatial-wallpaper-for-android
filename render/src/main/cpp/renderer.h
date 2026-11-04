@@ -1,4 +1,4 @@
-// Vulkan renderer for presorted SHARP Gaussian scenes (.spscene v0, see
+// Vulkan renderer for presorted SHARP Gaussian scenes (.spscene v1, see
 // tools/convert/spconv/scene.py). Draws one instanced quad per splat back to front;
 // no per-frame sorting (PLAN.md §5.2).
 #pragma once
@@ -25,11 +25,13 @@ struct SceneHeader {
     float maxLateral;
     float maxMedial;
     uint32_t colorSpace;
+    float covScale;  // stored covariance = covariance (m^2) * covScale
 };
 
 struct FrameStats {
     double gpuMs = -1.0;      // GPU time of the last completed frame (timestamp queries)
-    double projectMs = -1.0;  // ...of which the compute projection pre-pass
+    double projectMs = -1.0;  // ...of which the compute passes (project, scan, compact)
+    int64_t visible = -1;     // splats drawn in the last completed frame
     double cpuMs = 0.0;   // CPU time of recordAndSubmit (includes waiting for the GPU)
 };
 
@@ -78,6 +80,13 @@ private:
     VkDeviceMemory splatMemory_ = VK_NULL_HANDLE;
     VkBuffer projectedBuffer_ = VK_NULL_HANDLE;
     VkDeviceMemory projectedMemory_ = VK_NULL_HANDLE;
+    VkBuffer blockBuffer_ = VK_NULL_HANDLE;
+    VkDeviceMemory blockMemory_ = VK_NULL_HANDLE;
+    VkBuffer argsBuffer_ = VK_NULL_HANDLE;
+    VkDeviceMemory argsMemory_ = VK_NULL_HANDLE;
+    uint32_t* args_ = nullptr;  // mapped VkDrawIndirectCommand
+    VkBuffer compactBuffer_ = VK_NULL_HANDLE;
+    VkDeviceMemory compactMemory_ = VK_NULL_HANDLE;
 
     VkSwapchainKHR swapchain_ = VK_NULL_HANDLE;
     VkFormat format_ = VK_FORMAT_UNDEFINED;
@@ -98,6 +107,8 @@ private:
     VkPipelineLayout pipelineLayout_ = VK_NULL_HANDLE;
     VkPipeline pipeline_ = VK_NULL_HANDLE;
     VkPipeline projectPipeline_ = VK_NULL_HANDLE;
+    VkPipeline scanPipeline_ = VK_NULL_HANDLE;
+    VkPipeline compactPipeline_ = VK_NULL_HANDLE;
 
     VkCommandPool commandPool_ = VK_NULL_HANDLE;
     VkCommandBuffer commandBuffer_ = VK_NULL_HANDLE;

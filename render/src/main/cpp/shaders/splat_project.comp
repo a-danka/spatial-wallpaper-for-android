@@ -1,46 +1,40 @@
 #version 450
-// Pre-pass: projects every Gaussian once per frame (EWA, as gsplat's "classic" mode)
-// into a compact record at the same index, so the vertex shader only places quad
-// corners. Splats that are behind the camera, degenerate or off screen get radius 0.
+#extension GL_GOOGLE_include_directive : require
+// Pass 1 of 3: projects every Gaussian once (EWA, as gsplat's "classic" mode), sizes an
+// oriented quad, and counts the visible splats of each workgroup for the scan.
+
+#include "common.glsl"
 
 layout(local_size_x = 256) in;
 
+// .spscene v1, 32 bytes (see tools/convert/spconv/scene.py).
 struct Splat {
-    vec4 posOpacity;  // xyz (m, OpenCV camera space), opacity
-    vec4 covA;        // xx, xy, xz, yy
-    vec4 covB;        // yz, zz, -, -
-    vec4 color;       // linear rgb, -
-};
-
-// 32 bytes: centre (px), radius (px), conic a; conic b, conic c, rgba as 4 x fp16.
-struct Projected {
-    vec4 centreRadiusA;
-    vec4 bcColor;
+    uvec4 a;  // x, y, z as f32 bits; f16 cov xx, xy
+    uvec4 b;  // f16 cov xz, yy; f16 cov yz, zz; f16 r, g; f16 b, opacity
 };
 
 layout(std430, set = 0, binding = 0) readonly buffer Splats { Splat splats[]; };
 layout(std430, set = 0, binding = 1) writeonly buffer ProjectedSplats { Projected projected[]; };
+layout(std430, set = 0, binding = 2) buffer BlockCounts { uint blockCounts[]; };
 
-layout(push_constant) uniform Camera {
-    mat4 view;        // world (scene) -> camera, OpenCV axes
-    vec4 intrinsics;  // fx, fy, cx, cy in framebuffer pixels
-    vec4 viewport;    // width, height, eps2d, splat count
-    vec4 debug;       // x: 0 normal, 1 cull all, 2 radius 1 px, 3 flat fragment
-} cam;
+shared uint visibleInGroup;
 
-void main() {
-    uint i = gl_GlobalInvocationID.x;
-    if (i >= uint(cam.viewport.w)) return;
+bool project(uint i, out Projected p) {
     Splat s = splats[i];
-    projected[i].centreRadiusA = vec4(0.0);  // radius 0 = skip
+    vec3 position = uintBitsToFloat(s.a.xyz);
+    vec2 xxXy = unpackHalf2x16(s.a.w), xzYy = unpackHalf2x16(s.b.x), yzZz = unpackHalf2x16(s.b.y);
+    float opacity = unpackHalf2x16(s.b.w).y;
+    // alpha = opacity * exp(-m^2 / 2) falls below 1/255 at m = sqrt(2 ln(255 opacity)).
+    if (opacity * 255.0 <= 1.0) return false;
+    float extent = sqrt(2.0 * log(255.0 * opacity));
 
-    vec3 t = (cam.view * vec4(s.posOpacity.xyz, 1.0)).xyz;
-    if (t.z < 0.01) return;
+    vec3 t = (cam.view * vec4(position, 1.0)).xyz;
+    if (t.z < 0.01) return false;
 
-    mat3 sigma = mat3(
-        s.covA.x, s.covA.y, s.covA.z,
-        s.covA.y, s.covA.w, s.covB.x,
-        s.covA.z, s.covB.x, s.covB.y);
+    mat3 sigma = cam.debug.y * mat3(
+        xxXy.x, xxXy.y, xzYy.x,
+        xxXy.y, xzYy.y, yzZz.x,
+        xzYy.x, yzZz.x, yzZz.y);
     float fx = cam.intrinsics.x, fy = cam.intrinsics.y;
     float invZ = 1.0 / t.z;
     mat3 J = mat3(
@@ -53,18 +47,42 @@ void main() {
     float b = cov[0][1];
     float c = cov[1][1] + cam.viewport.z;
     float det = a * c - b * b;
-    if (det <= 0.0) return;
+    if (det <= 0.0) return false;
 
+    // Eigen-decomposition of the 2D covariance: major axis v1, variances l1 >= l2.
     float mid = 0.5 * (a + c);
-    float lambda = mid + sqrt(max(0.1, mid * mid - det));
-    float radius = ceil(3.0 * sqrt(lambda));
-    vec2 centre = vec2(fx * t.x * invZ + cam.intrinsics.z, fy * t.y * invZ + cam.intrinsics.w);
-    if (any(lessThan(centre + radius, vec2(0.0))) || any(greaterThan(centre - radius, cam.viewport.xy))) return;
+    float disc = sqrt(max(mid * mid - det, 0.0));
+    float l1 = mid + disc;
+    float l2 = max(mid - disc, 0.0);
+    vec2 v1 = abs(b) > 1e-12 ? normalize(vec2(b, l1 - a)) : (a >= c ? vec2(1.0, 0.0) : vec2(0.0, 1.0));
+    // At least a pixel each way, so sub-pixel ellipses still cover their pixel centres.
+    float e1 = max(extent * sqrt(l1), 1.0);
+    float e2 = max(extent * sqrt(l2), 1.0);
+    vec2 axis1 = v1 * e1;
 
-    vec3 conic = vec3(c, -b, a) / det;
-    projected[i].centreRadiusA = vec4(centre, radius, conic.x);
-    projected[i].bcColor = vec4(
-        conic.y, conic.z,
-        uintBitsToFloat(packHalf2x16(s.color.rg)),
-        uintBitsToFloat(packHalf2x16(vec2(s.color.b, s.posOpacity.w))));
+    vec2 centre = vec2(fx * t.x * invZ + cam.intrinsics.z, fy * t.y * invZ + cam.intrinsics.w);
+    vec2 half_ = abs(axis1) + abs(vec2(-v1.y, v1.x)) * e2;  // axis-aligned bound of the quad
+    if (any(lessThan(centre + half_, vec2(0.0))) || any(greaterThan(centre - half_, cam.viewport.xy))) return false;
+
+    p.centreAxis = vec4(centre, axis1);
+    p.minorConic = vec4(e2, vec3(c, -b, a) / det);
+    p.color = vec4(uintBitsToFloat(s.b.z), uintBitsToFloat(s.b.w), 1.0, 0.0);  // f16 pairs as-is
+    return true;
+}
+
+void main() {
+    if (gl_LocalInvocationIndex == 0u) visibleInGroup = 0u;
+    barrier();
+
+    uint i = gl_GlobalInvocationID.x;
+    Projected p;
+    bool visible = i < uint(cam.viewport.w) && cam.debug.x != 1.0 && project(i, p);
+    if (i < uint(cam.viewport.w)) {
+        if (!visible) p.color = vec4(0.0);
+        projected[i] = p;
+    }
+    if (visible) atomicAdd(visibleInGroup, 1u);
+
+    barrier();
+    if (gl_LocalInvocationIndex == 0u) blockCounts[gl_WorkGroupID.x] = visibleInGroup;
 }

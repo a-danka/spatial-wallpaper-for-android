@@ -38,12 +38,12 @@ JNIEXPORT jstring JNICALL Java_dev_spatialwallpaper_render_SplatRenderer_nativeR
     return err.empty() ? nullptr : env->NewStringUTF(err.c_str());
 }
 
-// Writes {gpuMs, cpuMs, projectMs} into statsOut.
+// Writes {gpuMs, cpuMs, projectMs, visible} into statsOut.
 JNIEXPORT void JNICALL Java_dev_spatialwallpaper_render_SplatRenderer_nativeDraw(
     JNIEnv* env, jclass, jlong handle, jfloat x, jfloat y, jfloat z, jfloat zoom, jdoubleArray statsOut) {
     spatial::FrameStats stats = fromHandle(handle)->draw(x, y, z, zoom);
-    jdouble values[3] = {stats.gpuMs, stats.cpuMs, stats.projectMs};
-    env->SetDoubleArrayRegion(statsOut, 0, 3, values);
+    jdouble values[4] = {stats.gpuMs, stats.cpuMs, stats.projectMs, double(stats.visible)};
+    env->SetDoubleArrayRegion(statsOut, 0, 4, values);
 }
 
 // {count, focalPx, width, height, near, focus, far, maxLateral, maxMedial, fbWidth, fbHeight}

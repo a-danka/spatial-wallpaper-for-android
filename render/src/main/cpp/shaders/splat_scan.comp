@@ -1,0 +1,53 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Pass 2 of 3: one workgroup turns the per-workgroup visible counts into exclusive
+// offsets (in place) and writes the indirect draw arguments (6 vertices per splat).
+
+#include "common.glsl"
+
+layout(local_size_x = 1024) in;
+
+layout(std430, set = 0, binding = 2) buffer BlockCounts { uint blockCounts[]; };
+layout(std430, set = 0, binding = 3) writeonly buffer DrawArgs {
+    uint vertexCount;
+    uint instanceCount;
+    uint firstVertex;
+    uint firstInstance;
+} args;
+
+shared uint sums[1024];
+
+void main() {
+    uint blocks = (uint(cam.viewport.w) + kGroup - 1u) / kGroup;
+    uint t = gl_LocalInvocationIndex;
+    uint perThread = (blocks + 1023u) / 1024u;
+    uint begin = min(t * perThread, blocks);
+    uint end = min(begin + perThread, blocks);
+
+    uint total = 0u;
+    for (uint k = begin; k < end; ++k) total += blockCounts[k];
+    sums[t] = total;
+    barrier();
+
+    // Inclusive Hillis-Steele scan over the 1024 per-thread totals.
+    for (uint offset = 1u; offset < 1024u; offset <<= 1) {
+        uint add = t >= offset ? sums[t - offset] : 0u;
+        barrier();
+        sums[t] += add;
+        barrier();
+    }
+
+    uint running = sums[t] - total;  // exclusive start of this thread's chunk
+    for (uint k = begin; k < end; ++k) {
+        uint count = blockCounts[k];
+        blockCounts[k] = running;
+        running += count;
+    }
+
+    if (t == 1023u) {
+        args.vertexCount = 6u * sums[1023];
+        args.instanceCount = 1u;
+        args.firstVertex = 0u;
+        args.firstInstance = 0u;
+    }
+}

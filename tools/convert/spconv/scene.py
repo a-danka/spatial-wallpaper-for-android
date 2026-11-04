@@ -1,23 +1,23 @@
 """Pack a SHARP PLY into a `.spscene` file the wallpaper renderer loads (PLAN.md §5.4).
 
-Version 0, little-endian, laid out so the splat array can be uploaded to a Vulkan
-storage buffer as-is (std430, 4 x vec4 per splat):
+Version 1, little-endian, laid out so the splat array can be uploaded to a Vulkan
+storage buffer as-is (std430, 2 x uvec4 = 32 bytes per splat):
 
     header (64 bytes)
         char[4]  magic "SPSC"
-        u32      version (0)
+        u32      version (1)
         u32      splat count
         f32      focal length (px, of the source image)
         u32      image width, image height (px)
         f32      depth near (q0.001), focus (max(2 m, q0.1)), far (q0.999) in metres
         f32      max lateral eye offset, max medial (dolly) offset in metres (SHARP budget)
         u32      colour space (1 = linear sRGB primaries)
+        f32      covariance scale: stored covariance = true covariance (m^2) * scale
         pad to 64 bytes
-    splats, sorted back to front (largest z first)
-        vec4  x, y, z, opacity              (metres, OpenCV camera: x right, y down, z forward)
-        vec4  cov xx, xy, xz, yy            (3D covariance, m^2)
-        vec4  cov yz, zz, 0, 0
-        vec4  r, g, b, 0                    (linear)
+    splats, sorted back to front (largest z first), 8 x u32 each
+        f32 x 3      x, y, z        (metres, OpenCV camera: x right, y down, z forward)
+        f16 x 6      cov xx, xy, xz, yy, yz, zz  (times the covariance scale)
+        f16 x 4      r, g, b (linear), opacity
 
 The camera only moves a few centimetres and always looks at the focus point, so a
 single back-to-front order by depth stays (nearly) valid for every frame and the
@@ -37,10 +37,12 @@ from sharp.utils.camera import TrajectoryParams, _compute_depth_quantiles, compu
 from sharp.utils.gaussians import compose_covariance_matrices, load_ply
 
 MAGIC = b"SPSC"
-VERSION = 0
+VERSION = 1
 HEADER_BYTES = 64
+SPLAT_BYTES = 32
 MIN_OPACITY = 1.0 / 255.0
 MIN_DEPTH_FOCUS = 2.0  # PinholeCameraModel.min_depth_focus
+FP16_TARGET_MAX = 16384.0  # largest stored covariance entry, well inside fp16 range
 
 
 @dataclasses.dataclass
@@ -55,6 +57,10 @@ class SceneInfo:
     depth_far: float
     max_lateral: float
     max_medial: float
+    cov_scale: float
+    cov_rel_error_p50: float
+    cov_rel_error_p99: float
+    not_positive_definite: int
     bytes: int
 
 
@@ -76,17 +82,32 @@ def write_scene(ply: Path, out: Path) -> SceneInfo:
     order = torch.argsort(means[:, 2], descending=True)  # back to front
     means, covs, opacities, colors = means[order], covs[order], opacities[order], colors[order]
 
+    c = covs.double().numpy()
+    upper = np.stack((c[:, 0, 0], c[:, 0, 1], c[:, 0, 2], c[:, 1, 1], c[:, 1, 2], c[:, 2, 2]), axis=1)
+    # A power-of-two scale that puts the largest entry near FP16_TARGET_MAX keeps
+    # small splats' variances out of fp16's subnormal range as far as possible.
+    cov_scale = float(2.0 ** np.floor(np.log2(FP16_TARGET_MAX / np.abs(upper).max())))
+    upper16 = (upper * cov_scale).astype(np.float16)
+
+    # Round-trip check: relative error and positive-definiteness of the stored covariances.
+    back = upper16.astype(np.float64) / cov_scale
+    full = np.empty_like(c)
+    full[:, 0, 0], full[:, 0, 1], full[:, 0, 2] = back[:, 0], back[:, 1], back[:, 2]
+    full[:, 1, 0], full[:, 1, 1], full[:, 1, 2] = back[:, 1], back[:, 3], back[:, 4]
+    full[:, 2, 0], full[:, 2, 1], full[:, 2, 2] = back[:, 2], back[:, 4], back[:, 5]
+    rel = np.linalg.norm(full - c, axis=(1, 2)) / np.linalg.norm(c, axis=(1, 2))
+    not_pd = int((np.linalg.eigvalsh(full)[:, 0] <= 0).sum())
+
     n = means.shape[0]
-    splats = np.zeros((n, 16), dtype=np.float32)
-    splats[:, 0:3] = means.numpy()
-    splats[:, 3] = opacities.numpy()
-    c = covs.numpy()
-    splats[:, 4:8] = np.stack((c[:, 0, 0], c[:, 0, 1], c[:, 0, 2], c[:, 1, 1]), axis=1)
-    splats[:, 8:10] = np.stack((c[:, 1, 2], c[:, 2, 2]), axis=1)
-    splats[:, 12:15] = colors.numpy()
+    words = np.zeros((n, 8), dtype=np.uint32)
+    words[:, 0:3] = means.numpy().astype(np.float32).view(np.uint32)
+    halves = np.concatenate(
+        (upper16, colors.numpy().astype(np.float16), opacities.numpy().astype(np.float16)[:, None]), axis=1
+    )  # 6 cov + 3 colour + opacity = 10 halves = 5 words
+    words[:, 3:8] = halves.view(np.uint16).reshape(n, 5, 2).astype(np.uint32) @ np.array([1, 1 << 16], np.uint32)
 
     header = struct.pack(
-        "<4sIIfIIfffffI",
+        "<4sIIfIIfffffIf",
         MAGIC,
         VERSION,
         n,
@@ -99,11 +120,12 @@ def write_scene(ply: Path, out: Path) -> SceneInfo:
         float(max_offset[0]),
         float(max_offset[2]),
         1,
+        cov_scale,
     ).ljust(HEADER_BYTES, b"\0")
     out.parent.mkdir(parents=True, exist_ok=True)
     with open(out, "wb") as f:
         f.write(header)
-        f.write(splats.tobytes())
+        f.write(words.tobytes())
     return SceneInfo(
         count=n,
         pruned=int((~keep).sum()),
@@ -115,5 +137,9 @@ def write_scene(ply: Path, out: Path) -> SceneInfo:
         depth_far=far,
         max_lateral=float(max_offset[0]),
         max_medial=float(max_offset[2]),
+        cov_scale=cov_scale,
+        cov_rel_error_p50=float(np.percentile(rel, 50)),
+        cov_rel_error_p99=float(np.percentile(rel, 99)),
+        not_positive_definite=not_pd,
         bytes=out.stat().st_size,
     )

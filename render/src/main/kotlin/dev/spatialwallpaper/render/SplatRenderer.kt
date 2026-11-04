@@ -19,18 +19,21 @@ data class SceneInfo(
 )
 
 /**
- * Vulkan renderer for a presorted SHARP scene (.spscene v0) on one Surface.
+ * Vulkan renderer for a presorted SHARP scene (.spscene v1) on one Surface.
  * Not thread-safe: create, draw and close from one thread.
  */
 class SplatRenderer private constructor(private var handle: Long) : AutoCloseable {
-    private val stats = DoubleArray(3)
+    private val stats = DoubleArray(4)
 
     /** GPU time of the previous frame in ms (-1 if unknown) and CPU time of this draw. */
     val lastGpuMs get() = stats[0]
     val lastCpuMs get() = stats[1]
 
-    /** GPU time of the previous frame's projection pre-pass in ms (-1 if unknown). */
+    /** GPU time of the previous frame's compute passes in ms (-1 if unknown). */
     val lastProjectMs get() = stats[2]
+
+    /** Splats drawn in the previous frame (-1 if unknown). */
+    val lastVisible get() = stats[3].toLong()
 
     val scene: SceneInfo
         get() = nativeSceneInfo(handle).let {
