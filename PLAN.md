@@ -6,7 +6,7 @@ Target: Android 16 (API 36) as targetSdk, **minSdk 35 (Android 15)**. **Pixel fi
 
 **Scope decision (settled):** personal, research-only, non-commercial project. Uses Apple's SHARP weights under the Apple ML Research Model License (option A, §3). Not distributed on Play Store; built and sideloaded.
 
-Status: **Phase 0a: all 5 stages run on the Pixel 9 GPU.** A photo takes about 40 s warm: 14.6 s of model loads plus 24.8 s of compute. Every decoder stage stays under 2 GB. Loads were slow only when the app fell off the big CPU cores. A `mediaProcessing` foreground service with the screen off keeps them fast (about 7 s per ViT with ADPF). See §4.2. Not yet done: an end-to-end on-device run with real data, a fidelity check on the phone, and quantization. Phase 0b (renderer) has not started; `tools/convert/build/ref.ply` is its test scene. Facts marked **[code]** were checked in the `ml-sharp` source. Facts marked **[web]** come from secondary sources. **[est]** marks my own estimates, which Phase 0 has to measure.
+Status: **Phase 0a: all 5 stages run on the Pixel 9 GPU.** A photo takes about 40 s warm: 14.6 s of model loads plus 24.8 s of compute. Every decoder stage stays under 2 GB. Loads were slow only when the app fell off the big CPU cores. A `mediaProcessing` foreground service with the screen off keeps them fast (about 7 s per ViT with ADPF). See §4.2. Not yet done: an end-to-end on-device run with real data, a fidelity check on the phone, and quantization. **Phase 0b started:** a Vulkan splat renderer draws the 1.17M-splat test scene on the Pixel 9 at 23.6 ms/frame (render scale 0.33, visually lossless). That is far from the 3 ms target, and the next optimisations are listed in §5.2. The wallpaper service is built but hasn't been tried as an actual wallpaper. Facts marked **[code]** were checked in the `ml-sharp` source. Facts marked **[web]** come from secondary sources. **[est]** marks my own estimates, which Phase 0 has to measure.
 
 ---
 
@@ -301,6 +301,30 @@ There's no Play delivery, so:
 5. **Render on demand.** Only draw when the smoothed pose changes past a threshold; otherwise keep the last frame. Use `Surface.setFrameRate` (for example 60 Hz while moving), and render at 0 fps when still.
 6. **Battery-saver mode:** bake to a 2-layer textured mesh (as in option C) and render that. Turn this on automatically in Battery Saver.
 7. Render resolution: native vs 0.75× with an upscale. Decide by A/B on device.
+
+**Phase 0b spike, first measurements (2026-11-04, Pixel 9, Mali-G715, 1080×2424)** [measured, `:render` + `:wallpaper`, `tools/bench/render_bench.sh`]. Scene: `ref.ply` packed by `spconv scene` into `.spscene` v0 (1,174,840 splats after dropping opacity < 1/255; 64 B each, 75 MB; presorted back to front). The teaser image is landscape, so it is magnified 3.24× to cover the portrait screen.
+
+How the renderer works:
+- A compute pass projects each splat once (EWA, gsplat "classic", eps2d = 0) into 32 B records.
+- One draw rasterises a 3σ quad per splat in file order: premultiplied "over" into an fp16 target at a **render scale**, then a bilinear blit to the sRGB swapchain.
+- On a static frame it is visually identical to the gsplat look; I haven't compared it numerically with SHARP's renderer yet.
+
+Cost probes at render scale 1 (GPU ms/frame): 68 normal; 11 with every splat culled (projection 4.6 + vertex front end); 15 with 1 px quads (+ tiler); 51 with a trivial fragment shader. **It is fill/blend-bound**: about 70 blended fragments per pixel, because each 3σ quad spans about 6 grid cells and there are 2 layers. Instanced vs non-instanced draws made no difference.
+
+| Render scale | GPU ms/frame | p95 | fps |
+|---|---|---|---|
+| 1.0 | 68.3 | 73.6 | 14 |
+| 0.75 | 46.6 | 48.7 | 21 |
+| 0.5 | 30.9 | 32.8 | 31 |
+| **0.33** | **23.6** | 25.4 | 40 |
+
+- At this magnification one splat-grid cell spans about 3 screen px, so **scale 0.33 is visually lossless here** (40.2 dB PSNR vs scale 1, no visible difference in crops). The scale should follow the scene's grid density on screen rather than be a fixed constant.
+- 23.6 ms is still far above the 3 ms budget in §8. What remains is about 15 ms of fixed per-splat cost plus about 9 ms of fill. Next, in order:
+  1. Order-preserving compaction of visible splats, so off-screen splats skip the vertex/tiler stages (about 75% are off-screen at cover scale).
+  2. 32 B packed splats: projection is bandwidth-bound at 75 MB read per frame.
+  3. Oriented, opacity-aware quad bounds to cut overdraw.
+  4. The offline occlusion pruning in item 2 above.
+- Rendering on demand means this cost is paid only while the phone moves. Whether 30–40 fps while moving is acceptable is a UX question for the wallpaper test.
 
 ### 5.3 Camera and motion: replicating the feel
 

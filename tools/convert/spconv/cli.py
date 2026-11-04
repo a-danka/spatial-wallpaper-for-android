@@ -5,6 +5,7 @@
     spconv export                        stages -> build/stages/*.tflite
     spconv verify -i photo.jpg           LiteRT stages vs PyTorch, per stage and end to end
     spconv bundle                        build/stages -> bundles/<name>/ with manifest.json
+    spconv scene                         build/ref.ply -> build/ref.spscene (renderer input)
 """
 
 from __future__ import annotations
@@ -188,6 +189,15 @@ def cmd_memory(args: argparse.Namespace) -> None:
         )
 
 
+def cmd_scene(args: argparse.Namespace) -> None:
+    import dataclasses
+
+    from .scene import write_scene
+
+    info = write_scene(args.ply, args.out)
+    _print(f"wrote {args.out}", dataclasses.asdict(info))
+
+
 def cmd_bundle(args: argparse.Namespace) -> None:
     predictor = _predictor(args)
     checkpoint = args.checkpoint or download_checkpoint()
@@ -230,6 +240,11 @@ def main() -> None:
     p.add_argument("--stage", action="append", choices=STAGE_NAMES, help="repeatable; default all")
     p.add_argument("--bytes", type=int, default=2, help="bytes per element (2 = fp16 as on the GPU)")
     p.set_defaults(fn=cmd_memory)
+
+    p = sub.add_parser("scene", help="pack a PLY into a .spscene for the renderer")
+    p.add_argument("--ply", type=Path, default=HERE / "build" / "ref.ply")
+    p.add_argument("--out", type=Path, default=HERE / "build" / "ref.spscene")
+    p.set_defaults(fn=cmd_scene)
 
     p = sub.add_parser("bundle")
     p.add_argument("--stages", type=Path, default=HERE / "build" / "stages")

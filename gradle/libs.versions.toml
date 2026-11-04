@@ -3,6 +3,8 @@ agp = "9.5.0"
 # AGP's built-in Kotlin is 2.2; LiteRT 2.3.x is compiled with Kotlin 2.4.
 kotlin = "2.4.21"
 litert = "2.3.2"
+ndk = "29.0.14206865"
+cmake = "3.31.6"
 
 [libraries]
 litert = { module = "com.google.ai.edge.litert:litert", version.ref = "litert" }
@@ -10,4 +12,5 @@ litert-gpu = { module = "com.google.ai.edge.litert:litert-gpu", version.ref = "l
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
+android-library = { id = "com.android.library", version.ref = "agp" }
 kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }

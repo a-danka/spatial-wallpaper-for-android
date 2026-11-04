@@ -1,0 +1,70 @@
+#version 450
+// Pre-pass: projects every Gaussian once per frame (EWA, as gsplat's "classic" mode)
+// into a compact record at the same index, so the vertex shader only places quad
+// corners. Splats that are behind the camera, degenerate or off screen get radius 0.
+
+layout(local_size_x = 256) in;
+
+struct Splat {
+    vec4 posOpacity;  // xyz (m, OpenCV camera space), opacity
+    vec4 covA;        // xx, xy, xz, yy
+    vec4 covB;        // yz, zz, -, -
+    vec4 color;       // linear rgb, -
+};
+
+// 32 bytes: centre (px), radius (px), conic a; conic b, conic c, rgba as 4 x fp16.
+struct Projected {
+    vec4 centreRadiusA;
+    vec4 bcColor;
+};
+
+layout(std430, set = 0, binding = 0) readonly buffer Splats { Splat splats[]; };
+layout(std430, set = 0, binding = 1) writeonly buffer ProjectedSplats { Projected projected[]; };
+
+layout(push_constant) uniform Camera {
+    mat4 view;        // world (scene) -> camera, OpenCV axes
+    vec4 intrinsics;  // fx, fy, cx, cy in framebuffer pixels
+    vec4 viewport;    // width, height, eps2d, splat count
+    vec4 debug;       // x: 0 normal, 1 cull all, 2 radius 1 px, 3 flat fragment
+} cam;
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= uint(cam.viewport.w)) return;
+    Splat s = splats[i];
+    projected[i].centreRadiusA = vec4(0.0);  // radius 0 = skip
+
+    vec3 t = (cam.view * vec4(s.posOpacity.xyz, 1.0)).xyz;
+    if (t.z < 0.01) return;
+
+    mat3 sigma = mat3(
+        s.covA.x, s.covA.y, s.covA.z,
+        s.covA.y, s.covA.w, s.covB.x,
+        s.covA.z, s.covB.x, s.covB.y);
+    float fx = cam.intrinsics.x, fy = cam.intrinsics.y;
+    float invZ = 1.0 / t.z;
+    mat3 J = mat3(
+        fx * invZ, 0.0, 0.0,
+        0.0, fy * invZ, 0.0,
+        -fx * t.x * invZ * invZ, -fy * t.y * invZ * invZ, 0.0);
+    mat3 T = J * mat3(cam.view);
+    mat3 cov = T * sigma * transpose(T);
+    float a = cov[0][0] + cam.viewport.z;
+    float b = cov[0][1];
+    float c = cov[1][1] + cam.viewport.z;
+    float det = a * c - b * b;
+    if (det <= 0.0) return;
+
+    float mid = 0.5 * (a + c);
+    float lambda = mid + sqrt(max(0.1, mid * mid - det));
+    float radius = ceil(3.0 * sqrt(lambda));
+    vec2 centre = vec2(fx * t.x * invZ + cam.intrinsics.z, fy * t.y * invZ + cam.intrinsics.w);
+    if (any(lessThan(centre + radius, vec2(0.0))) || any(greaterThan(centre - radius, cam.viewport.xy))) return;
+
+    vec3 conic = vec3(c, -b, a) / det;
+    projected[i].centreRadiusA = vec4(centre, radius, conic.x);
+    projected[i].bcColor = vec4(
+        conic.y, conic.z,
+        uintBitsToFloat(packHalf2x16(s.color.rg)),
+        uintBitsToFloat(packHalf2x16(vec2(s.color.b, s.posOpacity.w))));
+}
