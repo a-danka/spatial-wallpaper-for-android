@@ -4,6 +4,7 @@
 #   tools/bench/run_bench.sh [accel=gpu] [precision=fp16] [stages...]
 #   CACHE=1 tools/bench/run_bench.sh ...    # cold load, then warm load from the GPU cache
 #   BUNDLE=sharp-fp16-gpu tools/bench/run_bench.sh ...   # another bundle under tools/convert/bundles
+#   SAMPLE_MEMORY=1 tools/bench/run_bench.sh ...  # poll PSS for a peak (slows loads; see BenchActivity)
 #
 # Needs: the phone on adb, the benchmark APK built
 # (./gradlew :benchmark:assembleRelease) and a bundle from `spconv bundle`.
@@ -78,9 +79,12 @@ for pass in $(seq 1 "$PASSES"); do
         "$ADB" shell am force-stop "$PKG"
         sleep 5  # let the GPU and memory settle between stages
         echo "== $stage ($ACCEL, $PRECISION$tag)"
+        # Screen off => background cpuset => little cores only; wake it before launching.
+        "$ADB" shell input keyevent KEYCODE_WAKEUP
         "$ADB" shell am start -W -n "$PKG/.BenchActivity" \
             --es stage "$stage" --es accel "$ACCEL" --es precision "$PRECISION" --ei runs 3 --es bundle "$BUNDLE" \
-            --ez cache "$([[ "$CACHE" == 1 ]] && echo true || echo false)" --es tag "$tag" >/dev/null
+            --ez cache "$([[ "$CACHE" == 1 ]] && echo true || echo false)" --es tag "$tag" \
+            --ez sample_memory "$([[ "${SAMPLE_MEMORY:-0}" == 1 ]] && echo true || echo false)" >/dev/null
         for _ in $(seq 1 600); do
             "$ADB" shell test -f "$result" && break
             sleep 2

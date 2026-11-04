@@ -7,6 +7,7 @@ import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
+import android.view.WindowManager
 import android.widget.ScrollView
 import android.widget.TextView
 import com.google.ai.edge.litert.Accelerator
@@ -36,6 +37,9 @@ class BenchActivity : Activity() {
         super.onCreate(savedInstanceState)
         log = TextView(this).apply { setPadding(32, 96, 32, 32) }
         setContentView(ScrollView(this).apply { addView(log) })
+        // If the screen turns off, the app drops to the background cpuset (little cores
+        // only on Tensor G4) and LiteRT's single-threaded load runs several times slower.
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         val stage = intent.getStringExtra("stage") ?: "patch_vit"
         val accel = intent.getStringExtra("accel") ?: "gpu"
@@ -98,13 +102,18 @@ class BenchActivity : Activity() {
             }
         }
         val power = getSystemService(PowerManager::class.java)
-        val sampler = MemorySampler().also { it.start() }
+        // Off by default: Debug.getMemoryInfo parses /proc/self/smaps, and polling it
+        // every 100 ms contends with the GPU driver's mmap/munmap and slowed loads
+        // severalfold (simpleperf: half the process CPU).
+        val sampleMemory = intent.getBooleanExtra("sample_memory", false)
+        val sampler = if (sampleMemory) MemorySampler().also { it.start() } else null
         val result = JSONObject()
             .put("stage", stage).put("accel", accel).put("precision", precision)
             .put("model", model.path)
             .put("model_mb", model.length() / MB)
             .put("model_storage", if (internal) "internal" else "external")
             .put("thermal_headroom_start", power.getThermalHeadroom(0).toDouble())
+            .put("cpuset_start", cpuset())
             .put("memory_before", memorySnapshot())
         status("$stage: loading on $accel ($precision)")
 
@@ -115,23 +124,40 @@ class BenchActivity : Activity() {
             // by stage and model size, so a later load can skip compilation.
             val cacheRoot = if (internal) File(filesDir, "gpu_cache") else getExternalFilesDir("gpu_cache")
             val cacheDir = File(cacheRoot, "$bundle/$precision").apply { mkdirs() }
+            // Experiment knobs for load time; each variant gets its own cache key.
+            val backend = intent.getStringExtra("gpu_backend")?.let { CompiledModel.GpuOptions.Backend.valueOf(it.uppercase()) }
+            val storage = intent.getStringExtra("buffer_storage")?.let {
+                CompiledModel.GpuOptions.BufferStorageType.valueOf(it.uppercase())
+            }
+            val textureWeights = if (intent.hasExtra("prefer_texture_weights")) {
+                intent.getBooleanExtra("prefer_texture_weights", false)
+            } else null
+            val variant = listOfNotNull(
+                "ext".takeIf { externalTensors },
+                backend?.name?.lowercase(),
+                storage?.name?.lowercase(),
+                textureWeights?.let { "tw$it" },
+            ).joinToString("") { "-$it" }
             options.gpuOptions = CompiledModel.GpuOptions(
                 precision = if (precision == "fp32") CompiledModel.GpuOptions.Precision.FP32
                 else CompiledModel.GpuOptions.Precision.FP16,
+                bufferStorageType = storage,
+                preferTextureWeights = textureWeights,
                 serializationDir = if (cache) cacheDir.absolutePath else null,
-                modelCacheKey = if (cache) "$stage-${model.length()}${if (externalTensors) "-ext" else ""}" else null,
+                modelCacheKey = if (cache) "$stage-${model.length()}$variant" else null,
                 serializeProgramCache = if (cache) true else null,
                 serializeExternalTensors = if (cache) true else null,
                 externalTensorsMode = if (externalTensors) true else null,
+                backend = backend,
             )
-            result.put("cache", cache).put("external_tensors", externalTensors)
+            result.put("cache", cache).put("external_tensors", externalTensors).put("gpu_variant", variant)
             if (cache) result.put("cache_mb_before", dirSizeMb(cacheDir))
         }
         var t = SystemClock.elapsedRealtimeNanos()
         val compiled = CompiledModel.create(model.absolutePath, options, env)
         val inputs = compiled.createInputBuffers()
         val outputs = compiled.createOutputBuffers()
-        result.put("load_ms", ms(t)).put("memory_after_load", memorySnapshot())
+        result.put("load_ms", ms(t)).put("memory_after_load", memorySnapshot()).put("cpuset_after_load", cpuset())
         if (cache) {
             val cacheRoot = if (internal) File(filesDir, "gpu_cache") else getExternalFilesDir("gpu_cache")
             result.put("cache_mb_after", dirSizeMb(File(cacheRoot, "$bundle/$precision")))
@@ -170,8 +196,11 @@ class BenchActivity : Activity() {
         outputs.forEach { it.close() }
         compiled.close()
         env.close()
-        sampler.stop()
-        return result.put("peak", sampler.peak())
+        sampler?.stop()
+        return result.put("sample_memory", sampleMemory).put(
+            "peak",
+            sampler?.peak() ?: JSONObject().put("rss_peak_mb", memorySnapshot().getLong("rss_peak_mb")),
+        )
     }
 
     private fun status(text: String) {
@@ -184,6 +213,9 @@ class BenchActivity : Activity() {
         const val MB = 1024 * 1024
 
         fun ms(start: Long) = (SystemClock.elapsedRealtimeNanos() - start) / 1e6
+
+        /** The cgroup cpuset the process is in, e.g. /top-app or /background. */
+        fun cpuset(): String = runCatching { File("/proc/self/cpuset").readText().trim() }.getOrDefault("?")
 
         fun dirSizeMb(dir: File) = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() } / MB
 

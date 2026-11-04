@@ -6,7 +6,7 @@ Target: Android 16 (API 36) as targetSdk, **minSdk 35 (Android 15)**. **Pixel fi
 
 **Scope decision (settled):** personal, research-only, non-commercial project. Uses Apple's SHARP weights under the Apple ML Research Model License (option A, §3). Not distributed on Play Store; built and sideloaded.
 
-Status: **Phase 0a: all 5 stages run on the Pixel 9 GPU.** Compute takes about 25 s per photo. With the depth tail tiled, every decoder stage stays under 2 GB. Still open: each ViT takes about 60 s to load even with the GPU cache (cause not yet found). See §4.2. Not yet done: an end-to-end on-device run with real data, a fidelity check on the phone, and quantization. Phase 0b (renderer) has not started; `tools/convert/build/ref.ply` is its test scene. Facts marked **[code]** were checked in the `ml-sharp` source. Facts marked **[web]** come from secondary sources. **[est]** marks my own estimates, which Phase 0 has to measure.
+Status: **Phase 0a: all 5 stages run on the Pixel 9 GPU.** A photo takes about 40 s warm: 14.6 s of model loads plus 24.8 s of compute. Every decoder stage stays under 2 GB. Loads were slow only when the app fell off the big CPU cores (screen off), so screen-off generation in a foreground service must be measured next. See §4.2. Not yet done: an end-to-end on-device run with real data, a fidelity check on the phone, and quantization. Phase 0b (renderer) has not started; `tools/convert/build/ref.ply` is its test scene. Facts marked **[code]** were checked in the `ml-sharp` source. Facts marked **[web]** come from secondary sources. **[est]** marks my own estimates, which Phase 0 has to measure.
 
 ---
 
@@ -226,20 +226,27 @@ The staged pipeline now matches ml-sharp to float rounding (positions, colours a
 
 Every decoder stage is under 2 GB. The pipeline's memory peak is now the ViTs **while loading**: 3.2–3.4 GB cold, 2.6–2.8 GB warm.
 
-**Load time (2026-11-04)** [measured]. This is still the main open problem:
+**Load time (2026-11-04)** [measured, fp16 bundle, phone unlocked, process in `/top-app`]:
 
-| Stage | fp32 weights, cold / warm (cache) | fp16 weights, cold / warm (cache) |
-|---|---|---|
-| `patch_vit` | 115 s / 69 s | 75 s / 65 s |
-| `image_vit` | 85 s / 49 s | 90 s / 59 s |
-| `depth_decoder` | 25.5 s / 7.5 s (untiled) | 18.1 s / 4.9 s |
-| `depth_tail` | n/a | 5.3 s / 0.9 s |
-| `gaussian_decoder` | 12.4 s / 3.3 s | 11.4 s / 2.7 s |
+| Stage | Cold | Warm (GPU cache) | Compute per photo |
+|---|---|---|---|
+| `patch_vit` | 13.3 s | 6.1 s | 17.8 s (35 × 0.51 s) |
+| `image_vit` | 11.3 s | 6.9 s | 0.5 s |
+| `depth_decoder` | 1.9 s | 0.85 s | 0.9 s |
+| `depth_tail` | 0.5 s | 0.2 s | 2.1 s (16 × 0.13 s) |
+| `gaussian_decoder` | 1.2 s | 0.6 s | 3.5 s |
+| **Total** | **28 s** | **14.6 s** | **24.8 s** |
 
-- The GPU cache (`GpuOptions.serializationDir` + `modelCacheKey` + `serializeProgramCache` + `serializeExternalTensors`) skips kernel compilation. It cuts the decoders' loads 3–6×, and takes about 1.4 GB on disk.
-- **The ViTs still take about 60 s each even when warm.** Logs show a 37–45 s silent gap after delegation and *before* the cache is read. These didn't change it: `externalTensorsMode`, internal storage instead of FUSE-backed `Android/data`, and fp16 weights.
-- **Correction:** a run on 2026-11-03 reported ViT loads of 15 s cold / 7.7 s warm and credited fp16 weights. The bench script wasn't passing the bundle name, so that run actually loaded the fp32 files. The fast loads were real but unexplained (same files, same cache settings, ~6 minutes after a 55 s load), and they haven't been reproduced. Results now record the model path.
-- Next: profile the gap (simpleperf on the load thread, or LiteRT verbose logging) and find what made the one-off fast loads possible. Each ViT already loads once per photo; the app could also keep the compiled models alive across consecutive photos.
+**About 40 s per photo warm** (load + compute; CPU glue not yet measured on the phone), inside the ≤60 s Tier-2 goal (§4.4).
+
+- **Root cause of the slow, erratic loads (46–115 s): CPU placement, not LiteRT options.** A warm ViT load spends about 6 s of single-threaded CPU in `libLiteRtClGlAccelerator.so` re-preparing weights, even with the program cache (simpleperf: 86% of the load thread). In unattended benchmark runs the screen timed out and the lock screen came up. The app dropped out of `/top-app` and its threads were confined to the four Cortex-A520 little cores: simpleperf placed 100% of the load thread on CPUs 0–3. On those cores the same work took 45–100 s.
+- **Ruled out:** `externalTensorsMode`; internal storage instead of FUSE `Android/data`; `BUFFER` vs `TEXTURE_2D` weights; OpenGL and WebGPU backends (OpenGL and `BUFFER` also make runs 50–70% slower); fp16 vs fp32 weights. The PSS sampler (polling `/proc/self/smaps`) cost real time and is now opt-in.
+- **Implication for the app (§4.3):** generation runs in a WorkManager foreground service, usually with the screen off. That process is not `/top-app`. Before Phase 2:
+  - measure the load and compute under a `mediaProcessing` FGS with the screen off;
+  - put the loader on a `THREAD_PRIORITY_FOREGROUND`/`URGENT_DISPLAY`-class thread, or use an ADPF `PerformanceHintManager` session, so the scheduler places it on big cores;
+  - keep the compiled models alive across consecutive photos.
+- The GPU cache (`GpuOptions.serializationDir` + `modelCacheKey` + `serializeProgramCache` + `serializeExternalTensors`) halves warm loads and holds about 1.4 GB on disk (one `*_mldrift_program_cache.bin` per stage, ViTs about 580 MB each).
+- **Correction:** a 2026-11-03 run reported 15 s cold / 7.7 s warm ViT loads and credited fp16 weights. The bench script wasn't passing the bundle name, so it had loaded fp32 files, and the speed came from the screen being on. Results now record the model path and the cpuset.
 - fp16 weights (`spconv fp16`: ai-edge-quantizer `FLOAT_CASTING`, weight-only, explicit DEQUANTIZE) still halve the bundle to 1.3 GB with unchanged run times. Accuracy cost on the desktop (LiteRT CPU, fp32 compute, so this isolates the weight rounding): ViT/depth outputs about 3e-4 relative. Final Gaussians: positions 6.5e-4, colours 1.9e-4, opacities 6.8e-4 relative; maxima 7 cm, 0.009 and 0.04. The GPU already rounds weights to fp16 at load and computes in fp16. A render-based LPIPS check against the desktop reference is still owed.
 
 ### 4.3 Running it well on Android

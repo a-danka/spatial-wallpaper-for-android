@@ -5,6 +5,9 @@
         android:label="Spatial bench"
         android:largeHeap="true">
 
+        <!-- Lets simpleperf attach to the release build from adb shell. -->
+        <profileable android:shell="true" />
+
         <!-- Vendor GPU libraries LiteRT's GPU accelerator may load. -->
         <uses-native-library android:name="libOpenCL.so" android:required="false" />
         <uses-native-library android:name="libOpenCL-pixel.so" android:required="false" />
