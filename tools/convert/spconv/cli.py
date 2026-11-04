@@ -25,6 +25,7 @@ from .bundle import write_bundle
 from .litert import cast_weights_fp16, export_stage, run_stage_in_subprocess, torch_runner
 from .model import download_checkpoint, load_predictor
 from .pipeline import (
+    all_tail_inputs,
     compare,
     compare_gaussians,
     compose,
@@ -32,9 +33,10 @@ from .pipeline import (
     preprocess,
     run_monolithic,
     run_staged,
+    stitch_depth_tail,
     unproject,
 )
-from .stages import STAGE_NAMES, SpnLayout, build_stages, sample_inputs
+from .stages import STAGE_NAMES, TILES, SpnLayout, build_stages, sample_inputs
 
 LOGGER = logging.getLogger("spconv")
 HERE = Path(__file__).resolve().parents[1]
@@ -122,10 +124,20 @@ def cmd_verify(args: argparse.Namespace) -> None:
     dd_inputs = lambda d: (d["patch_enc"], d["patch_lat0"], d["patch_lat1"], d["image_enc"])  # noqa: E731
     (iso, e2e), secs = run("depth_decoder", [dd_inputs(ref), dd_inputs(lite)])
     timings["depth_decoder"] = secs[1]
-    for key, o_iso, o_e2e in zip(["disparity", *feature_keys], iso, e2e):
+    for key, o_iso, o_e2e in zip(["depth_body", *feature_keys], iso, e2e):
         report[f"depth_decoder.{key} isolated"] = compare(o_iso, ref[key])
         report[f"depth_decoder.{key} e2e"] = compare(o_e2e, ref[key])
         lite[key] = o_e2e
+
+    windows = len(TILES.windows())
+    outs, secs = run(
+        "depth_tail",
+        all_tail_inputs(ref["depth_body"], ref["feature0"]) + all_tail_inputs(lite["depth_body"], lite["feature0"]),
+    )
+    timings["depth_tail"] = sum(secs[windows:])
+    report["depth_tail.disparity isolated"] = compare(stitch_depth_tail([o[0] for o in outs[:windows]]), ref["disparity"])
+    lite["disparity"] = stitch_depth_tail([o[0] for o in outs[windows:]])
+    report["depth_tail.disparity e2e"] = compare(lite["disparity"], ref["disparity"])
 
     gd_inputs = lambda d: (image01, d["disparity"], disparity_factor, *(d[k] for k in feature_keys))  # noqa: E731
     (iso, e2e), secs = run("gaussian_decoder", [gd_inputs(ref), gd_inputs(lite)])

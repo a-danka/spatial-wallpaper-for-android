@@ -1,10 +1,10 @@
 # spconv: SHARP to LiteRT model bundle
 
-Desktop tool for Phase 0a of [PLAN.md](../../PLAN.md). It converts Apple's SHARP checkpoint into four static-shape LiteRT stages, checks them against the original PyTorch model, and packs them into a model bundle for the phone.
+Desktop tool for Phase 0a of [PLAN.md](../../PLAN.md). It converts Apple's SHARP checkpoint into five static-shape LiteRT stages that the LiteRT GPU delegate can compile, checks them against the original PyTorch model, and packs them into a model bundle for the phone.
 
 > Apple Machine Learning Research Model is licensed under the Apple Machine Learning Research Model License Agreement.
 >
-> The models this tool produces are **modified** (graph split, format conversion) and are for **research use only**. Weights and converted models never go into this repo (`.gitignore` blocks `*.pt` and `*.tflite`).
+> The models this tool produces are **modified** (graph split, ViT rewritten in 4D form, format conversion, optionally fp16 weights) and are for **research use only**. Weights and converted models never go into this repo (`.gitignore` blocks `*.pt` and `*.tflite`).
 
 ## Stages
 
@@ -12,10 +12,17 @@ Desktop tool for Phase 0a of [PLAN.md](../../PLAN.md). It converts Apple's SHARP
 |---|---|---|---|
 | `patch_vit` | 35 (21 with `--no-overlap`) | patch `[1,3,384,384]` in [-1,1] | enc, lat0 (block 5), lat1 (block 11), each `[1,1024,24,24]` |
 | `image_vit` | 1 | global view `[1,3,384,384]` | enc `[1,1024,24,24]` |
-| `depth_decoder` | 1 | enc ×35, lat0 ×25, lat1 ×25, image enc | disparity `[1,2,1536,1536]`, features 256@768², 256@384², 512@192², 1024@96², 1024@48² |
-| `gaussian_decoder` | 1 | image `[1,3,1536,1536]` in [0,1], disparity, `f_px/width`, the 5 features | deltas `[1,28,768,768]` (14 attributes × 2 layers) |
+| `depth_decoder` | 1 | enc ×35, lat0 ×25, lat1 ×25, image enc | decoder state 256@384², merged lat0 1024@96², features 256@384², 512@192², 1024@96², 1024@48² |
+| `depth_tail` | 16 | one 208² window of the 768 grid: state crop 256@104², lat0 crop 1024@26² | disparity window `[1,2,416,416]` |
+| `gaussian_decoder` | 1 | image `[1,3,1536,1536]` in [0,1], disparity, `f_px/width`, lat0 and the 4 features | deltas `[1,28,768,768]` (14 attributes × 2 layers) |
 
-The glue between stages is in [`spconv/pipeline.py`](spconv/pipeline.py): resize, pyramid and patching before the stages, then compose and unproject after them. It stays in PyTorch, so it is bit-identical to ml-sharp, and it is the reference for the app's C++ port. Only the first 25 patches' lat0/lat1 are used; the app can drop the other 10.
+The glue between stages is in [`spconv/pipeline.py`](spconv/pipeline.py): resize, pyramid and patching before the stages; tile cropping and stitching around `depth_tail`; then compose and unproject. It stays in PyTorch, as the reference for the app's C++ port. Only the first 25 patches' lat0/lat1 are used; the app can drop the other 10.
+
+GPU-driven changes, all checked against ml-sharp with `check-split`:
+
+- **4D ViT** ([`vit4d.py`](spconv/vit4d.py)): the GPU delegate rejects tensors above 4D and mis-lowers `Linear` on `[1, N, C]`. Tokens are kept as `[1, C, 1, N]` instead, so linears are 1×1 convs. This matches to float rounding.
+- **Tiled depth tail**: the 768²/1536² end of the depth decoder ran out of the memory budget on the phone. `depth_tail` runs it on 192² tiles with an 8 px halo; windows are clamped inside the image, so border padding is unchanged. This is exact: identical output to the untiled split.
+- **lat0 at 96²**: upsampling the block-5 latent to 768² is pointwise, so `depth_tail` and `gaussian_decoder` each do it themselves instead of passing a 288 MB tensor.
 
 ## Setup (WSL)
 
@@ -33,23 +40,22 @@ WSL gets half the host RAM by default, about 7.5 GB on this PC, and `verify` nee
 ## Use
 
 ```bash
-spconv download                                # about 2.4 GB into ~/.cache/spatial-wallpaper
-spconv check-split -i photo.jpg --ply ref.ply  # staged PyTorch must match ml-sharp (max_abs ~0)
-spconv export                                  # build/stages/*.tflite
-spconv verify -i photo.jpg --ply lite.ply      # per-stage and end-to-end LiteRT vs PyTorch
-spconv bundle                                  # bundles/sharp-fp32-gpu/ + manifest.json
+spconv download                                 # about 2.4 GB into ~/.cache/spatial-wallpaper
+spconv check-split -i photo.jpg --ply ref.ply   # staged PyTorch vs ml-sharp
+spconv memory                                   # liveness-based fp16 activation estimate per stage
+spconv export                                   # build/stages/*.tflite (fp32 weights)
+spconv fp16                                     # build/stages_fp16/*.tflite (fp16 weights, half size)
+spconv verify -i photo.jpg --ply lite.ply       # per-stage and end-to-end LiteRT vs PyTorch
+spconv bundle                                   # bundles/sharp-fp32-gpu/ + manifest.json
+spconv bundle --stages build/stages_fp16 --out bundles/sharp-fp16-gpu --weights fp16
 ```
 
 `ref.ply` is also the desktop-generated scene for the Phase 0b renderer spike.
 
-Push a bundle to the phone (PLAN.md §4.5):
-
-```bash
-adb push bundles/sharp-fp32-gpu /sdcard/Android/data/<app id>/files/models/
-```
+To put a bundle on the phone and benchmark it, use [`tools/bench/run_bench.sh`](../bench/run_bench.sh). It installs the benchmark app, pushes only changed stage files, and runs each stage in a fresh process. The app must create its own folders under `Android/data`, so don't `adb push` a whole bundle directory by hand.
 
 ## Not done yet
 
-- On-device timing and memory on the Pixel 9 GPU (needs the Android benchmark harness).
-- W8A16 quantization and per-SoC AOT compilation (Tensor G5, Snapdragon).
+- End-to-end generation from a real photo on the phone (the benchmark uses random inputs).
 - LPIPS against desktop renders (needs gsplat on CUDA).
+- W8A16 quantization and per-SoC AOT compilation (Tensor G5, Snapdragon).

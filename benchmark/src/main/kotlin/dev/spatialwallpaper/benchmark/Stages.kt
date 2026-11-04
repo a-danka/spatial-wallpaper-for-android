@@ -10,11 +10,14 @@ object Stages {
         "patch_vit" to listOf(VIT),
         "image_vit" to listOf(VIT),
         "depth_decoder" to listOf(35 * TOKENS, 25 * TOKENS, 25 * TOKENS, TOKENS),
+        // One 208x208 window of the 768 grid (192 tile + 8 px halo): decoder state at
+        // 384 scale, merged latent at 96 scale.
+        "depth_tail" to listOf(256 * 104 * 104, 1024 * 26 * 26),
         "gaussian_decoder" to listOf(
             3 * IMG,
             2 * IMG,
             1,
-            256 * 768 * 768,
+            1024 * 96 * 96,
             256 * 384 * 384,
             512 * 192 * 192,
             1024 * 96 * 96,
@@ -29,7 +32,7 @@ object Stages {
     val syncOutput: Map<String, Int> = mapOf("depth_decoder" to 5)
 
     /** How often the app calls the stage per photo. */
-    val callsPerPhoto: Map<String, Int> = mapOf("patch_vit" to 35)
+    val callsPerPhoto: Map<String, Int> = mapOf("patch_vit" to 35, "depth_tail" to 16)
 
     /**
      * Inputs larger than this aren't filled from Kotlin: a 600 MB FloatArray would

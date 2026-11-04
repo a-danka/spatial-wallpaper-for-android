@@ -101,6 +101,7 @@ class BenchActivity : Activity() {
         val sampler = MemorySampler().also { it.start() }
         val result = JSONObject()
             .put("stage", stage).put("accel", accel).put("precision", precision)
+            .put("model", model.path)
             .put("model_mb", model.length() / MB)
             .put("model_storage", if (internal) "internal" else "external")
             .put("thermal_headroom_start", power.getThermalHeadroom(0).toDouble())

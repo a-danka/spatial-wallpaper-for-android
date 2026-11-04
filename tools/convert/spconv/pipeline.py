@@ -19,7 +19,7 @@ from sharp.models import RGBGaussianPredictor
 from sharp.models.encoders.spn_encoder import split
 from sharp.utils.gaussians import Gaussians3D, unproject_gaussians
 
-from .stages import IMAGE_RES, VIT_RES, SpnLayout
+from .stages import IMAGE_RES, TILES, VIT_RES, SpnLayout
 
 # A stage runner takes and returns torch tensors; the backend (PyTorch module,
 # LiteRT interpreter, ...) is up to the caller.
@@ -90,6 +90,42 @@ def _as_tuple(out: Any) -> tuple[torch.Tensor, ...]:
     return tuple(out)
 
 
+def tail_inputs(body: torch.Tensor, lat0: torch.Tensor, wy: int, wx: int) -> tuple[torch.Tensor, torch.Tensor]:
+    """Crops of the depth body (384 grid) and merged latent (96 grid) for the depth_tail
+    window starting at (wy, wx) on the 768 grid."""
+    w = TILES.window
+    return (
+        body[..., wy // 2 : (wy + w) // 2, wx // 2 : (wx + w) // 2],
+        lat0[..., wy // 8 : (wy + w) // 8, wx // 8 : (wx + w) // 8],
+    )
+
+
+def all_tail_inputs(body: torch.Tensor, lat0: torch.Tensor) -> list[tuple[torch.Tensor, torch.Tensor]]:
+    return [tail_inputs(body, lat0, wy, wx) for _, _, wy, wx in TILES.windows()]
+
+
+def stitch_depth_tail(windows: list[torch.Tensor]) -> torch.Tensor:
+    """Keep each window's tile (dropping the halo) and assemble [1, 2, 1536, 1536]."""
+    disparity = torch.empty(1, 2, IMAGE_RES, IMAGE_RES)
+    t2 = 2 * TILES.tile
+    for window, (ty, tx, wy, wx) in zip(windows, TILES.windows(), strict=True):
+        oy, ox = 2 * (ty - wy), 2 * (tx - wx)  # tile offset inside the 1536-scale window
+        disparity[..., 2 * ty : 2 * ty + t2, 2 * tx : 2 * tx + t2] = window[..., oy : oy + t2, ox : ox + t2]
+    return disparity
+
+
+def run_depth_tail(
+    runner: StageRunner,
+    body: torch.Tensor,
+    lat0: torch.Tensor,
+    timed: Callable[[str, Callable[[], Any]], Any] = lambda _, fn: fn(),
+) -> torch.Tensor:
+    """Run depth_tail per window and stitch the tiles into [1, 2, 1536, 1536]."""
+    return stitch_depth_tail(
+        [_as_tuple(timed("depth_tail", lambda: runner(*args)))[0] for args in all_tail_inputs(body, lat0)]
+    )
+
+
 @torch.no_grad()
 def run_staged(
     predictor: RGBGaussianPredictor,
@@ -97,7 +133,7 @@ def run_staged(
     image: np.ndarray,
     f_px: float,
 ) -> tuple[Gaussians3D, dict[str, torch.Tensor], dict[str, float]]:
-    """Run the 4 stages + glue. Returns metric Gaussians, stage outputs, seconds per step."""
+    """Run the stages + glue. Returns metric Gaussians, stage outputs, seconds per step."""
     layout = SpnLayout.of(predictor)
     timings: dict[str, float] = {}
     outputs: dict[str, torch.Tensor] = {}
@@ -123,7 +159,7 @@ def run_staged(
     outputs["patch_lat1"] = torch.cat(lat1)
     (outputs["image_enc"],) = _as_tuple(timed("image_vit", lambda: runners["image_vit"](lowres)))
 
-    disparity, *features = _as_tuple(
+    body, *features = _as_tuple(
         timed(
             "depth_decoder",
             lambda: runners["depth_decoder"](
@@ -131,9 +167,11 @@ def run_staged(
             ),
         )
     )
-    outputs["disparity"] = disparity
+    outputs["depth_body"] = body
     for i, f in enumerate(features):
         outputs[f"feature{i}"] = f
+    disparity = run_depth_tail(runners["depth_tail"], body, features[0], timed)
+    outputs["disparity"] = disparity
 
     (deltas,) = _as_tuple(
         timed(

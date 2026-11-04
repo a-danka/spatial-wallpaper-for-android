@@ -19,7 +19,7 @@ PKG=dev.spatialwallpaper.benchmark
 ACCEL="${1:-gpu}"
 PRECISION="${2:-fp16}"
 shift $(( $# > 2 ? 2 : $# ))
-STAGES=("${@:-patch_vit image_vit depth_decoder gaussian_decoder}")
+STAGES=("${@:-patch_vit image_vit depth_decoder depth_tail gaussian_decoder}")
 STAGES=(${STAGES[@]})
 BUNDLE="${BUNDLE:-sharp-fp32-gpu}"
 BUNDLE_DIR="$ROOT/tools/convert/bundles/$BUNDLE"
@@ -28,12 +28,26 @@ OUT="$ROOT/tools/bench/results/$(date +%Y%m%d-%H%M%S)-$BUNDLE-$ACCEL-$PRECISION"
 
 "$ADB" install -r -g "$(host_path "$ROOT/benchmark/build/outputs/apk/release/benchmark-release.apk")" >/dev/null
 # The app creates its own model/result directories (ones adb's shell user creates
-# under Android/data aren't traversable by the app).
-"$ADB" shell am start -W -n "$PKG/.BenchActivity" --es stage init --es bundle "$BUNDLE" >/dev/null
-for _ in $(seq 1 30); do
-    "$ADB" shell test -d "$DEVICE_FILES/models/$BUNDLE" && break
-    sleep 1
-done
+# under Android/data aren't traversable by the app). Force-stop first: a running
+# instance would get the intent without re-running onCreate.
+MODEL_DIR="$DEVICE_FILES/models/$BUNDLE"
+app_init() {
+    "$ADB" shell am force-stop "$PKG"
+    "$ADB" shell am start -W -n "$PKG/.BenchActivity" --es stage init --es bundle "$BUNDLE" >/dev/null
+    for _ in $(seq 1 30); do
+        "$ADB" shell test -d "$MODEL_DIR" && break
+        sleep 1
+    done
+}
+app_init
+# A folder left by an earlier `adb push` belongs to the shell user (uid 2000): move its
+# files into an app-created folder instead of pushing them again.
+if [[ "$("$ADB" shell stat -c %u "$MODEL_DIR" | tr -d '\r')" == 2000 ]]; then
+    echo "re-creating $BUNDLE folder as the app"
+    "$ADB" shell mv "$MODEL_DIR" "$MODEL_DIR.shell"
+    app_init
+    "$ADB" shell "mv $MODEL_DIR.shell/* $MODEL_DIR/ 2>/dev/null; rmdir $MODEL_DIR.shell"
+fi
 
 for stage in "${STAGES[@]}"; do
     local_file="$BUNDLE_DIR/$stage.tflite"
@@ -65,7 +79,7 @@ for pass in $(seq 1 "$PASSES"); do
         sleep 5  # let the GPU and memory settle between stages
         echo "== $stage ($ACCEL, $PRECISION$tag)"
         "$ADB" shell am start -W -n "$PKG/.BenchActivity" \
-            --es stage "$stage" --es accel "$ACCEL" --es precision "$PRECISION" --ei runs 3 \
+            --es stage "$stage" --es accel "$ACCEL" --es precision "$PRECISION" --ei runs 3 --es bundle "$BUNDLE" \
             --ez cache "$([[ "$CACHE" == 1 ]] && echo true || echo false)" --es tag "$tag" >/dev/null
         for _ in $(seq 1 600); do
             "$ADB" shell test -f "$result" && break

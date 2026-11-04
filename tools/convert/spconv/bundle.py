@@ -14,7 +14,7 @@ import sharp
 from . import AMLR_NOTICE, MODEL_ID, MODEL_URL
 from .litert import converter_version
 from .model import sha256_file
-from .stages import STAGE_NAMES, SpnLayout, sample_inputs
+from .stages import STAGE_NAMES, SpnLayout, calls_per_photo, sample_inputs
 
 BUNDLE_FORMAT = 1
 
@@ -52,7 +52,7 @@ def write_bundle(
                 "bytes": dst.stat().st_size,
                 "precision": weights,
                 "inputs": [list(t.shape) for t in sample_inputs(name, layout)],
-                "calls": layout.num_patches if name == "patch_vit" else 1,
+                "calls": calls_per_photo(name, layout),
             }
         )
 
