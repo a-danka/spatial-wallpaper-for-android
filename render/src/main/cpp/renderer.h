@@ -26,7 +26,13 @@ struct SceneHeader {
     float maxMedial;
     uint32_t colorSpace;
     float covScale;  // stored covariance = covariance (m^2) * covScale
+    // Depths (m) of the splats along the source image's borders, measured before any
+    // screen crop removed them; 0 if unknown. They set the wallpaper's overscan.
+    float edgeNearX;
+    float edgeNearY;
+    float edgeFarMax;
 };
+static_assert(sizeof(SceneHeader) == 64, ".spscene header is 64 bytes");
 
 struct FrameStats {
     double gpuMs = -1.0;      // GPU time of the last completed frame (timestamp queries)

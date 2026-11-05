@@ -25,7 +25,7 @@ foreach(shader splat.vert splat.frag splat_project.comp splat_scan.comp splat_co
     list(APPEND SHADER_INCS "${out}")
 endforeach()
 
-add_library(spatialrender SHARED renderer.cpp jni.cpp ${SHADER_INCS})
+add_library(spatialrender SHARED renderer.cpp prune.cpp jni.cpp ${SHADER_INCS})
 target_include_directories(spatialrender PRIVATE "${SHADER_OUT}")
 target_compile_definitions(spatialrender PRIVATE VK_USE_PLATFORM_ANDROID_KHR)
 target_compile_options(spatialrender PRIVATE -Wall -Wextra -O2)

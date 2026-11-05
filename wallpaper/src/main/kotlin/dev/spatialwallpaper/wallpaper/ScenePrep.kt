@@ -1,0 +1,49 @@
+package dev.spatialwallpaper.wallpaper
+
+import android.util.Log
+import dev.spatialwallpaper.render.ScenePruner
+import java.io.File
+
+/**
+ * Fits a freshly generated scene to this phone's wallpaper (PLAN.md §5.2): occlusion
+ * pruning and screen crop for the framing the engine will use, the same overscan zoom
+ * and render scale ([overscanZoom], [renderScaleFor]) and every eye [TiltCamera] can
+ * reach: 5 x 5 over tilt + page parallax, and 3 x 3 at the full launcher dolly.
+ *
+ * The border depths are measured on the full scene and stored in the output header:
+ * the crop removes the border splats the engine would otherwise measure them from,
+ * and its overscan (hence this framing) must not change after pruning.
+ */
+object ScenePrep {
+    private const val TAG = "SpatialPrep"
+
+    fun prepare(full: File, out: File, screenWidth: Int, screenHeight: Int): ScenePruner.Result {
+        val scene = readSceneGeometry(full)
+        val edges = edgeDepths(full, scene)
+        val camera = TiltCamera()
+        val eyeX = camera.maxEyeXFraction * scene.maxLateral
+        val eyeY = camera.maxEyeYFraction * scene.maxLateral
+        val dolly = camera.maxDollyFraction * scene.maxMedial
+        val zoom = overscanZoom(scene, edges, screenWidth, screenHeight, eyeX, eyeY, dolly)
+        val scale = renderScaleFor(scene, screenWidth, screenHeight, zoom)
+        // As SplatRenderer sizes its offscreen target.
+        val width = maxOf(1, (screenWidth * scale + 0.5f).toInt())
+        val height = maxOf(1, (screenHeight * scale + 0.5f).toInt())
+
+        fun grid(n: Int, z: Float) = (0 until n).flatMap { j ->
+            (0 until n).map { i ->
+                val u = if (n == 1) 0f else 2f * i / (n - 1) - 1f
+                val v = if (n == 1) 0f else 2f * j / (n - 1) - 1f
+                floatArrayOf(u * eyeX, v * eyeY, z)
+            }
+        }
+        val eyes = grid(5, 0f) + grid(3, -dolly)
+        val result = ScenePruner.prune(
+            full, out, width, height, zoom, eyes,
+            edges = floatArrayOf(edges.xNear, edges.yNear, maxOf(edges.xFar, edges.yFar)),
+        )
+        Log.i(TAG, "${full.name}: ${result.kept}/${result.total} splats kept at ${width}x$height, " +
+            "zoom %.3f, %d eyes, %.1f s".format(zoom, eyes.size, result.seconds))
+        return result
+    }
+}

@@ -34,10 +34,24 @@ class RenderBenchActivity : Activity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val scenes = getExternalFilesDir("scenes")!!
         val results = getExternalFilesDir("results")!!
-        val scene = intent.getStringExtra("scene") ?: "ref.spscene"
+        var scene = intent.getStringExtra("scene") ?: "ref.spscene"
         if (scene == "init") {
             Process.killProcess(Process.myPid())
             return
+        }
+        // --ez fit true: first fit the scene to this screen as the app does after
+        // generation (ScenePrep: prune + crop), write <scene>.fit.spscene and render that.
+        if (intent.getBooleanExtra("fit", false)) {
+            val bounds = windowManager.maximumWindowMetrics.bounds
+            val fitted = scene.removeSuffix(".spscene") + ".fit.spscene"
+            val r = ScenePrep.prepare(
+                File(scenes, scene), File(scenes, fitted),
+                minOf(bounds.width(), bounds.height()), maxOf(bounds.width(), bounds.height()),
+            )
+            File(results, "fit-${scene.removeSuffix(".spscene")}.json").writeText(
+                JSONObject().put("kept", r.kept).put("total", r.total).put("seconds", r.seconds).toString(2),
+            )
+            scene = fitted
         }
         val intensity = intent.getFloatExtra("intensity", 0.5f)
         val period = intent.getFloatExtra("period", 4f)

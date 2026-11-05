@@ -22,6 +22,8 @@ data class SceneGeometry(
     /** SHARP's motion budget (m): largest lateral and medial eye offsets. */
     val maxLateral: Float,
     val maxMedial: Float,
+    /** Border depths stored by the on-device pruner (header bytes 52-63), if any. */
+    val storedEdges: EdgeDepths? = null,
 )
 
 /** Depth range (m) of the splats along the image's left/right and top/bottom borders. */
@@ -159,6 +161,10 @@ fun readSceneGeometry(file: File): SceneGeometry {
             depthFar = buf.getFloat(32),
             maxLateral = buf.getFloat(36),
             maxMedial = buf.getFloat(40),
+            storedEdges = buf.getFloat(52).takeIf { it > 0f }?.let { nearX ->
+                val farMax = buf.getFloat(60)
+                EdgeDepths(nearX, farMax, buf.getFloat(56), farMax)
+            },
         )
     }
 }

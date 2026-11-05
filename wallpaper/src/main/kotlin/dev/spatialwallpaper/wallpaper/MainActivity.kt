@@ -164,7 +164,11 @@ class MainActivity : Activity() {
                 }
                 photoView.setImageBitmap(preview)
                 progressText.text = "Starting"
-                SceneGenerationService.start(this, photo)
+                // The wallpaper is portrait: fit the scene to the screen's portrait size.
+                val bounds = windowManager.maximumWindowMetrics.bounds
+                val w = minOf(bounds.width(), bounds.height())
+                val h = maxOf(bounds.width(), bounds.height())
+                SceneGenerationService.start(this, photo, w, h)
             }
         }
     }

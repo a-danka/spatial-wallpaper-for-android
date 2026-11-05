@@ -2,6 +2,7 @@
 #include <android/native_window_jni.h>
 #include <jni.h>
 
+#include "prune.h"
 #include "renderer.h"
 
 using spatial::SplatRenderer;
@@ -73,6 +74,31 @@ JNIEXPORT void JNICALL Java_dev_spatialwallpaper_render_SplatRenderer_nativeDest
     SplatRenderer* r = fromHandle(handle);
     r->destroy();
     delete r;
+}
+
+// Prunes and crops a scene for one framing; eyes are x, y, z triples, edges 3 floats.
+// Writes {total, kept, seconds} into statsOut; returns an error or null.
+JNIEXPORT jstring JNICALL Java_dev_spatialwallpaper_render_ScenePruner_nativePrune(
+    JNIEnv* env, jclass, jstring in, jstring out, jint width, jint height, jfloat zoom, jfloat threshold,
+    jfloatArray eyes, jfloatArray edges, jdoubleArray statsOut) {
+    spatial::PruneParams params;
+    params.width = width;
+    params.height = height;
+    params.zoom = zoom;
+    params.threshold = threshold;
+    const jsize ne = env->GetArrayLength(eyes) / 3;
+    std::vector<float> e(size_t(ne) * 3);
+    env->GetFloatArrayRegion(eyes, 0, ne * 3, e.data());
+    for (jsize i = 0; i < ne; ++i) params.eyes.push_back({e[3 * i], e[3 * i + 1], e[3 * i + 2]});
+    env->GetFloatArrayRegion(edges, 0, 3, params.edges.data());
+    const char* inPath = env->GetStringUTFChars(in, nullptr);
+    const char* outPath = env->GetStringUTFChars(out, nullptr);
+    spatial::PruneResult r = spatial::pruneScene(inPath, outPath, params);
+    env->ReleaseStringUTFChars(in, inPath);
+    env->ReleaseStringUTFChars(out, outPath);
+    jdouble stats[3] = {double(r.total), double(r.kept), r.seconds};
+    env->SetDoubleArrayRegion(statsOut, 0, 3, stats);
+    return r.error.empty() ? nullptr : env->NewStringUTF(r.error.c_str());
 }
 
 }  // extern "C"

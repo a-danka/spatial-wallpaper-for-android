@@ -76,7 +76,8 @@ class SpatialWallpaperService : WallpaperService() {
             edges = null
             runCatching {
                 val scene = readSceneGeometry(sceneFile)
-                edges = edgeDepths(sceneFile, scene)
+                // A cropped scene has lost its border splats: use the depths stored before.
+                edges = scene.storedEdges ?: edgeDepths(sceneFile, scene)
                 geometry = scene
                 Log.i(TAG, "scene ${sceneFile.name}: edges $edges")
             }.onFailure { Log.e(TAG, "no scene", it) }

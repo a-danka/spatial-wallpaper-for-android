@@ -58,6 +58,10 @@ class SceneGenerationService : Service() {
 
         thread(name = "generate") {
             val scene = File(Scenes.scenesDir(this), "${photo.nameWithoutExtension}.spscene")
+            // The unpruned scene, kept so it can be refitted (another screen or motion range).
+            val full = File(Scenes.scenesDir(this), "${photo.nameWithoutExtension}.full.spscene")
+            val screenW = intent.getIntExtra(EXTRA_SCREEN_WIDTH, 1080)
+            val screenH = intent.getIntExtra(EXTRA_SCREEN_HEIGHT, 2424)
             val booster = AdpfBooster(this, Process.myTid())
             val start = SystemClock.elapsedRealtime()
             try {
@@ -68,7 +72,11 @@ class SceneGenerationService : Service() {
                     broadcast(Intent(ACTION_PROGRESS).putExtra(EXTRA_TEXT, text))
                 }
                 val result = SharpGenerator(Scenes.bundleDir(this), Scenes.gpuCache(this), status)
-                    .generate(loadPhoto(photo), scene)
+                    .generate(loadPhoto(photo), full)
+                status("Fitting the scene to this screen")
+                val fit = ScenePrep.prepare(full, scene, screenW, screenH)
+                result.put("fit", org.json.JSONObject().put("kept", fit.kept).put("total", fit.total)
+                    .put("seconds", fit.seconds).put("screen", "${screenW}x$screenH"))
                 Log.i(TAG, "RESULT $result")
                 val seconds = (SystemClock.elapsedRealtime() - start) / 1000.0
                 broadcast(
@@ -98,6 +106,8 @@ class SceneGenerationService : Service() {
         const val TAG = "SpatialGeneration"
         const val ACTION_PROGRESS = "dev.spatialwallpaper.wallpaper.GENERATION_PROGRESS"
         const val EXTRA_PHOTO = "photo"
+        const val EXTRA_SCREEN_WIDTH = "screen_width"
+        const val EXTRA_SCREEN_HEIGHT = "screen_height"
         const val EXTRA_TEXT = "text"
         const val EXTRA_SCENE = "scene"
         const val EXTRA_FAILED = "failed"
@@ -105,9 +115,13 @@ class SceneGenerationService : Service() {
         private const val ID = 1
         @Volatile private var running = false
 
-        fun start(context: Context, photo: File) {
+        /** Generates a scene for `photo`, fitted to a portrait screen of this size (px). */
+        fun start(context: Context, photo: File, screenWidth: Int, screenHeight: Int) {
             context.startForegroundService(
-                Intent(context, SceneGenerationService::class.java).putExtra(EXTRA_PHOTO, photo.path),
+                Intent(context, SceneGenerationService::class.java)
+                    .putExtra(EXTRA_PHOTO, photo.path)
+                    .putExtra(EXTRA_SCREEN_WIDTH, screenWidth)
+                    .putExtra(EXTRA_SCREEN_HEIGHT, screenHeight),
             )
         }
     }
