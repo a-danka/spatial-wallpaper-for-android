@@ -42,16 +42,44 @@ class SharpGenerator(
         dump("image01", image01)
 
         // ViT encoders: 35 patches, then the low-resolution view.
-        var pyramid: Pyramid? = step("patching") { Pyramid(image01) }
+        // Held in an array so generateWith can drop it once the patches are cut.
+        val pyramid = arrayOf<Pyramid?>(step("patching") { Pyramid(image01) })
         val patchEnc = FloatArray(Sharp.PATCHES * Sharp.TOKENS)
         val patchLat0 = FloatArray(Sharp.PATCHES_FULL * Sharp.TOKENS)
         val patchLat1 = FloatArray(Sharp.PATCHES_FULL * Sharp.TOKENS)
-        Stage("patch_vit").use { vit ->
+        val patchVit = Stage("patch_vit")
+        // The 35 patch runs keep the GPU busy for ~19 s while the CPU mostly waits: load
+        // every later stage meanwhile (after patch_vit, so two ViT loads never overlap).
+        val prefetch = Prefetch(listOf(
+            "image_vit" to true, "depth_decoder" to true, "depth_tail" to true,
+            "gaussian_decoder" to true, "compose" to false,
+        ))
+        try {
+            return generateWith(photo, out, total, image01, pyramid, patchVit, prefetch, patchEnc, patchLat0, patchLat1)
+        } finally {
+            prefetch.close()
+            env.close()
+        }
+    }
+
+    private fun generateWith(
+        photo: Photo,
+        out: File,
+        total: Long,
+        image01: FloatArray,
+        pyramid: Array<Pyramid?>,
+        patchVit: Stage,
+        prefetch: Prefetch,
+        patchEnc: FloatArray,
+        patchLat0: FloatArray,
+        patchLat1: FloatArray,
+    ): JSONObject {
+        patchVit.use { vit ->
             val patch = FloatArray(3 * Sharp.VIT * Sharp.VIT)
             step("patch_vit") {
                 for (i in 0 until Sharp.PATCHES) {
                     status("patch_vit ${i + 1}/${Sharp.PATCHES}")
-                    pyramid!!.patch(i, patch)
+                    pyramid[0]!!.patch(i, patch)
                     vit.input(0).writeFloat(patch)
                     vit.run()
                     vit.output(0).readFloat().copyInto(patchEnc, i * Sharp.TOKENS)
@@ -62,10 +90,10 @@ class SharpGenerator(
                 }
             }
         }
-        val lowres = pyramid!!.quarter
-        pyramid = null
+        val lowres = pyramid[0]!!.quarter
+        pyramid[0] = null
         dump("patch_enc", patchEnc)
-        val imageEnc = Stage("image_vit").use { vit ->
+        val imageEnc = step("wait_image_vit") { prefetch.take("image_vit") }.use { vit ->
             step("image_vit") {
                 vit.input(0).writeFloat(lowres)
                 vit.run()
@@ -74,7 +102,7 @@ class SharpGenerator(
         }
 
         // Depth: the decoder body, then the level-0 tail in 16 windows.
-        val decoder = Stage("depth_decoder")
+        val decoder = step("wait_decoders") { prefetch.take("depth_decoder") }
         try {
             val (body, lat0) = step("depth_decoder") {
                 decoder.input(0).writeFloat(patchEnc)
@@ -86,12 +114,12 @@ class SharpGenerator(
             }
             dump("image_enc", imageEnc)
             dump("depth_body", body)
-            val disparity = Stage("depth_tail").use { tail -> step("depth_tail") { runDepthTail(tail, body, lat0) } }
+            val disparity = prefetch.take("depth_tail").use { tail -> step("depth_tail") { runDepthTail(tail, body, lat0) } }
             dump("disparity", disparity)
 
             // Gaussian decoder: the photo, disparity and the decoder's five feature maps.
             val factor = floatArrayOf(photo.focalPx / photo.width)
-            val deltas = Stage("gaussian_decoder").use { gd ->
+            val deltas = prefetch.take("gaussian_decoder").use { gd ->
                 step("gaussian_decoder") {
                     gd.input(0).writeFloat(image01)
                     gd.input(1).writeFloat(disparity)
@@ -106,7 +134,7 @@ class SharpGenerator(
 
             dump("deltas", deltas)
             // Base values + deltas -> metric Gaussians (weightless, on the CPU).
-            val gaussians = Stage("compose", gpu = false).use { compose ->
+            val gaussians = prefetch.take("compose").use { compose ->
                 step("compose") {
                     compose.input(0).writeFloat(image01)
                     compose.input(1).writeFloat(disparity)
@@ -125,7 +153,42 @@ class SharpGenerator(
                 .put("photo", "${photo.width}x${photo.height}").put("focal_px", photo.focalPx.toDouble())
         } finally {
             decoder.close()
-            env.close()
+        }
+    }
+
+    /**
+     * Loads stages in order on a background thread; [take] waits for one. Stages never
+     * taken are closed by [close].
+     */
+    private inner class Prefetch(private val order: List<Pair<String, Boolean>>) : AutoCloseable {
+        private val ready = order.associate { it.first to java.util.concurrent.CountDownLatch(1) }
+        private val stages = java.util.concurrent.ConcurrentHashMap<String, Stage>()
+        private val errors = java.util.concurrent.ConcurrentHashMap<String, Throwable>()
+        @Volatile private var cancelled = false
+        private val worker = Thread({
+            for ((name, gpu) in order) {
+                if (cancelled) break
+                try {
+                    stages[name] = Stage(name, gpu)
+                } catch (t: Throwable) {
+                    errors[name] = t
+                }
+                ready.getValue(name).countDown()
+            }
+            ready.values.forEach { it.countDown() }  // release waiters after a cancel
+        }, "stage-prefetch").apply { start() }
+
+        fun take(name: String): Stage {
+            ready.getValue(name).await()
+            errors[name]?.let { throw IllegalStateException("loading $name failed", it) }
+            return stages.remove(name) ?: error("$name was not loaded")
+        }
+
+        override fun close() {
+            cancelled = true
+            worker.join()
+            stages.values.forEach { it.close() }
+            stages.clear()
         }
     }
 
@@ -188,8 +251,11 @@ class SharpGenerator(
     private inline fun <T> step(name: String, block: () -> T): T {
         val t = SystemClock.elapsedRealtimeNanos()
         val result = block()
-        timings.put(name, timings.optDouble(name, 0.0) + seconds(t))
-        status("$name: %.2f s".format(timings.getDouble(name)))
+        val sum = synchronized(timings) {
+            timings.put(name, timings.optDouble(name, 0.0) + seconds(t))
+            timings.getDouble(name)
+        }
+        status("$name: %.2f s".format(sum))
         return result
     }
 
@@ -222,7 +288,7 @@ class SharpGenerator(
             status("$name: loading")
             val t = SystemClock.elapsedRealtimeNanos()
             model = CompiledModel.create(file.absolutePath, options, env)
-            timings.put("load_$name", seconds(t))
+            synchronized(timings) { timings.put("load_$name", seconds(t)) }
         }
 
         fun input(i: Int): TensorBuffer = inputs.getOrPut("args_$i") { model.createInputBuffer("args_$i") }
