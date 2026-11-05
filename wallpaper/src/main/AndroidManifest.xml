@@ -4,15 +4,46 @@
     <uses-feature android:name="android.software.live_wallpaper" android:required="true" />
     <uses-feature android:name="android.hardware.vulkan.version" android:version="0x401000" android:required="true" />
 
-    <application android:label="Spatial wallpaper (spike)">
+    <!-- SceneGenerationService: a mediaProcessing foreground service (PLAN.md §4.3). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+    <!-- largeHeap: generation holds up to ~300 MB of tensors in Java arrays. -->
+    <application
+        android:label="@string/app_name"
+        android:largeHeap="true">
 
         <!-- Lets simpleperf attach to the release build from adb shell. -->
         <profileable android:shell="true" />
 
+        <!-- Vendor GPU libraries LiteRT's GPU accelerator may load. -->
+        <uses-native-library android:name="libOpenCL.so" android:required="false" />
+        <uses-native-library android:name="libOpenCL-pixel.so" android:required="false" />
+        <uses-native-library android:name="libvndksupport.so" android:required="false" />
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.DeviceDefault.DayNight">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Own process: the models' memory never shares a process with the wallpaper. -->
+        <service
+            android:name=".SceneGenerationService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProcessing"
+            android:process=":generate" />
+
         <service
             android:name=".SpatialWallpaperService"
             android:exported="true"
-            android:label="Spatial (spike)"
+            android:label="@string/app_name"
             android:permission="android.permission.BIND_WALLPAPER">
             <intent-filter>
                 <action android:name="android.service.wallpaper.WallpaperService" />
@@ -20,15 +51,11 @@
             <meta-data android:name="android.service.wallpaper" android:resource="@xml/wallpaper" />
         </service>
 
+        <!-- Renderer benchmark (tools/bench/render_bench.sh); started explicitly by adb. -->
         <activity
             android:name=".RenderBenchActivity"
             android:exported="true"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen"
-            android:screenOrientation="portrait">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
+            android:screenOrientation="portrait" />
     </application>
 </manifest>

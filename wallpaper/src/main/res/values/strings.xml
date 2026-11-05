@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="wallpaper_description">A photo turned into a 3D scene that moves with the phone (Phase 0b spike).</string>
+    <string name="app_name">Spatial Wallpaper</string>
+    <string name="wallpaper_description">A photo turned into a 3D scene that moves as you tilt the phone. Create scenes in the Spatial Wallpaper app.</string>
 </resources>

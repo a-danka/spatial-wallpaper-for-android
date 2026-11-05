@@ -14,8 +14,8 @@ import kotlin.math.abs
 import kotlin.math.exp
 
 /**
- * Spatial wallpaper (PLAN.md §5): draws files/scenes/wallpaper.spscene (or ref.spscene)
- * and moves the eye with
+ * Spatial wallpaper (PLAN.md §5): draws the scene chosen in [MainActivity] (see
+ * [Scenes.wallpaperScene]) and moves the eye with
  * the phone's tilt (§5.3), the launcher's page offset and its zoom (as a dolly back).
  * The focal length is overscanned so no reachable eye shows the scene's edge. Renders
  * only while the eye moves; logs GPU time per frame under "SpatialWallpaper".
@@ -26,9 +26,10 @@ class SpatialWallpaperService : WallpaperService() {
     inner class SpatialEngine : Engine(), SensorEventListener {
         private val sensors = getSystemService(SensorManager::class.java)
         private val rotation = sensors.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
-        // The wallpaper's own scene if one was pushed, else the benchmark reference.
-        private val sceneFile = File(getExternalFilesDir("scenes"), "wallpaper.spscene")
-            .takeIf { it.exists() } ?: File(getExternalFilesDir("scenes"), "ref.spscene")
+        // The scene chosen in the app (Scenes); re-read whenever the wallpaper is shown.
+        private var sceneFile = Scenes.wallpaperScene(this@SpatialWallpaperService)
+        private var surfaceWidth = 0
+        private var surfaceHeight = 0
         private val camera = TiltCamera()
         private val gpuMs = ArrayList<Double>()
         private var lastFrameNs = 0L
@@ -66,12 +67,30 @@ class SpatialWallpaperService : WallpaperService() {
         override fun onCreate(surfaceHolder: SurfaceHolder) {
             super.onCreate(surfaceHolder)
             setOffsetNotificationsEnabled(true)
+            loadSceneInfo()
+        }
+
+        /** Header and border depths of [sceneFile], for framing. */
+        private fun loadSceneInfo() {
+            geometry = null
+            edges = null
             runCatching {
                 val scene = readSceneGeometry(sceneFile)
                 edges = edgeDepths(sceneFile, scene)
                 geometry = scene
-                Log.i(TAG, "scene edges: $edges")
+                Log.i(TAG, "scene ${sceneFile.name}: edges $edges")
             }.onFailure { Log.e(TAG, "no scene", it) }
+        }
+
+        /** Switches to the app's chosen scene if it changed while we weren't looking. */
+        private fun followChosenScene() {
+            val chosen = Scenes.wallpaperScene(this@SpatialWallpaperService)
+            if (chosen == sceneFile) return
+            sceneFile = chosen
+            loadSceneInfo()
+            val surface = surfaceHolder.surface
+            if (surface.isValid) render.setScene(chosen.path, surface)
+            if (surfaceWidth > 0) updateFraming(surfaceWidth, surfaceHeight)
         }
 
         override fun onSurfaceCreated(holder: SurfaceHolder) {
@@ -80,6 +99,8 @@ class SpatialWallpaperService : WallpaperService() {
         }
 
         override fun onSurfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+            surfaceWidth = width
+            surfaceHeight = height
             render.surfaceChanged(holder.surface)
             updateFraming(width, height)
             render.requestFrames()
@@ -91,6 +112,7 @@ class SpatialWallpaperService : WallpaperService() {
 
         override fun onVisibilityChanged(visible: Boolean) {
             if (visible) {
+                followChosenScene()
                 camera.recentre()
                 if (motionEnabled) sensors.registerListener(this, rotation, SensorManager.SENSOR_DELAY_GAME)
                 render.requestFrames()
@@ -134,6 +156,7 @@ class SpatialWallpaperService : WallpaperService() {
         /** Overscan for this surface size, and Material You colours for its crop. */
         private fun updateFraming(width: Int, height: Int) {
             val scene = geometry ?: return
+            val file = sceneFile
             val z = overscanZoom(
                 scene, edges ?: return, width, height,
                 maxEyeX = camera.maxEyeXFraction * scene.maxLateral,
@@ -147,7 +170,7 @@ class SpatialWallpaperService : WallpaperService() {
             val aspect = width / height.toFloat()
             Thread {
                 runCatching {
-                    val thumbnail = sceneThumbnail(sceneFile, scene, aspect)
+                    val thumbnail = sceneThumbnail(file, scene, aspect)
                     colors = WallpaperColors.fromBitmap(thumbnail)
                     thumbnail.recycle()
                     notifyColorsChanged()

@@ -6,7 +6,7 @@ Target: Android 16 (API 36) as targetSdk, **minSdk 35 (Android 15)**. **Pixel fi
 
 **Scope decision (settled):** personal, research-only, non-commercial project. Uses Apple's SHARP weights under the Apple ML Research Model License (option A, §3). Not distributed on Play Store; built and sideloaded.
 
-Status: **Phase 0a: a photo becomes a scene entirely on the Pixel 9 in 42 s warm** (5 network stages on the GPU, a weightless `compose` stage on the CPU, Kotlin glue). Against the desktop reference it renders at LPIPS 0.003 at the centre eye and at most 0.018 at half the motion range. The remaining difference is sub-pixel parallax from fp16 GPU arithmetic, so the ViTs stay in fp16 (§4.2). In the per-stage benchmarks, loads total 14.6 s and compute 24.8 s. Every decoder stage stays under 2 GB. Loads were slow only when the app fell off the big CPU cores. A `mediaProcessing` foreground service with the screen off keeps them fast (about 7 s per ViT with ADPF). See §4.2. It also runs as a screen-off foreground service with ADPF in 44 s. Not yet done: quantization, and keeping models loaded between photos. **Phase 0b started:** a Vulkan splat renderer draws the test scene on the Pixel 9 at 8.9 ms/frame (render scale 0.33, visually lossless). That's after compaction, oriented quads, 32 B splats, instanced strips, and pack-time occlusion pruning plus a screen crop (1.17M → 276k splats, 8.8 MB, 59 dB against the full scene). It is still above the 3 ms target. See §5.2. **Phase 1 started:** the wallpaper engine adds overscan from the depths at the image border, a render scale set from magnification, launcher page and zoom motion, and Material You colours (§5.3). It's running as the home-screen wallpaper on the Pixel 9. Facts marked **[code]** were checked in the `ml-sharp` source. Facts marked **[web]** come from secondary sources. **[est]** marks my own estimates, which Phase 0 has to measure.
+Status: **Phase 0a: a photo becomes a scene entirely on the Pixel 9 in 42 s warm** (5 network stages on the GPU, a weightless `compose` stage on the CPU, Kotlin glue). Against the desktop reference it renders at LPIPS 0.003 at the centre eye and at most 0.018 at half the motion range. The remaining difference is sub-pixel parallax from fp16 GPU arithmetic, so the ViTs stay in fp16 (§4.2). In the per-stage benchmarks, loads total 14.6 s and compute 24.8 s. Every decoder stage stays under 2 GB. Loads were slow only when the app fell off the big CPU cores. A `mediaProcessing` foreground service with the screen off keeps them fast (about 7 s per ViT with ADPF). See §4.2. It also runs as a screen-off foreground service with ADPF in 44 s. **A minimal app** (pick a photo, generate on the phone, set as wallpaper) works on the Pixel 9 (§6). Not yet done: quantization, and keeping models loaded between photos. **Phase 0b started:** a Vulkan splat renderer draws the test scene on the Pixel 9 at 8.9 ms/frame (render scale 0.33, visually lossless). That's after compaction, oriented quads, 32 B splats, instanced strips, and pack-time occlusion pruning plus a screen crop (1.17M → 276k splats, 8.8 MB, 59 dB against the full scene). It is still above the 3 ms target. See §5.2. **Phase 1 started:** the wallpaper engine adds overscan from the depths at the image border, a render scale set from magnification, launcher page and zoom motion, and Material You colours (§5.3). It's running as the home-screen wallpaper on the Pixel 9. Facts marked **[code]** were checked in the `ml-sharp` source. Facts marked **[web]** come from secondary sources. **[est]** marks my own estimates, which Phase 0 has to measure.
 
 ---
 
@@ -483,6 +483,26 @@ Header: version, generator ID and license tag, intrinsics, image size, focus ran
   5. **Apply:** use the system live-wallpaper preview (`ACTION_CHANGE_LIVE_WALLPAPER` with our component), so the user gets Pixel's native preview and the Home / Lock / Both choice. Per-instance content on API 36; on API 35, the app picks the home or lock service component (§5.1).
   - **Share target:** "Spatial wallpaper" in the share sheet from Google Photos (mirrors the iOS Photos flow).
   - **Settings:** battery behaviour, frame-rate cap, motion on home / lock / both, re-centring speed, and model management (size, delete).
+
+**Minimal app, working on the Pixel 9 (2026-11-05)** [`:wallpaper` module, plain Android views; models installed with `tools/app/install_models.sh`]:
+- **Flow:**
+  1. `MainActivity` shows whether the model is installed, plus the AMLR notice.
+  2. The system photo picker (`ACTION_PICK_IMAGES`, no storage permission). The photo is copied with its EXIF intact.
+  3. `SceneGenerationService` generates the scene: a `mediaProcessing` FGS with a wake lock and ADPF, in its own `:generate` process so the model memory never shares a process with the wallpaper engine. The process exits when done. Progress shows in the notification and, through package-scoped broadcasts, on screen.
+  4. "Set as wallpaper" stores the scene in `Scenes` (SharedPreferences) and opens the system live-wallpaper preview (`ACTION_CHANGE_LIVE_WALLPAPER`), which offers home / lock / both.
+  5. The engine re-reads the chosen scene whenever it becomes visible and swaps the renderer on the same surface.
+- **First run with the user's own photo:**
+  - Generation took 63.3 s, including the first compile of this app's GPU cache (ViT loads 14.9 + 14.7 s).
+  - 1,179,603 splats; f = 2833 px from EXIF.
+  - Set as the home wallpaper, and the running engine switched to it.
+- **Render scale fix:** the old rule (1.1 framebuffer px per source px) clamped to 1.0 for a 12 MP photo, because the photo has more pixels than the screen. The detail limit is SHARP's 768 × 768 splat grid, so the scale now targets about 1.1 framebuffer px per grid cell on the finer axis. That gives the same 0.33 on the teaser, and 0.41 for this photo.
+- **Gaps:**
+  - Phone-generated scenes are neither pruned nor cropped (1.18M splats, 37 MB). This needs the visibility pass on the device (§5.2).
+  - No in-app tilt preview; the system preview stands in.
+  - The chosen scene switches before the user confirms in the system preview.
+  - Models install over adb only.
+  - No scene library.
+  - Plain views until the Compose UI.
 
 ---
 

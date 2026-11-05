@@ -2,8 +2,9 @@ plugins {
     alias(libs.plugins.android.application)
 }
 
-// Phase 0b spike: the live wallpaper plus an activity that benchmarks the same
-// renderer. Becomes a library under :app in Phase 1 (PLAN.md §7).
+// The minimal app: photo -> on-device scene -> live wallpaper, plus the renderer
+// benchmark activity. Splits into :app and a :wallpaper library with the Compose UI
+// (PLAN.md §6-7).
 android {
     namespace = "dev.spatialwallpaper.wallpaper"
     compileSdk = 36
@@ -27,4 +28,5 @@ android {
 
 dependencies {
     implementation(project(":render"))
+    implementation(project(":generation"))
 }

@@ -88,13 +88,20 @@ fun overscanZoom(
 }
 
 /**
- * Render scale from magnification (PLAN.md §5.2 item 7): about 1.1 framebuffer px per
- * source px. Measured visually lossless at 1.07 (40 dB vs scale 1, no visible difference).
+ * Render scale from the scene's detail on screen (PLAN.md §5.2 item 7). SHARP's
+ * Gaussians sit on a 768 x 768 grid per layer stretched over the photo, so a grid cell
+ * spans width / 768 by height / 768 source px; the finer axis sets the detail. Render
+ * about 1.1 framebuffer px per cell: on the teaser photo (cell ~1 source px, cover
+ * 3.24) that is the measured visually lossless 0.33. A 12 MP phone photo has cells of
+ * 4-5 source px, so it needs far fewer pixels than the screen has.
  */
 fun renderScaleFor(scene: SceneGeometry, screenW: Int, screenH: Int, zoom: Float): Float {
     val cover = max(screenW / scene.width.toFloat(), screenH / scene.height.toFloat())
-    return (1.1f / (cover * zoom)).coerceIn(0.25f, 1f)
+    val cellPx = cover * zoom * min(scene.width, scene.height) / GRID  // screen px per grid cell
+    return (1.1f / cellPx).coerceIn(0.25f, 1f)
 }
+
+private const val GRID = 768f
 
 /**
  * A small sRGB picture of the scene from the centre eye, cropped to the screen's aspect:

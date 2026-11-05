@@ -12,7 +12,7 @@ import dev.spatialwallpaper.render.SplatRenderer
  * whether another frame is needed (render on demand, PLAN.md §5.2).
  */
 class RenderThread(
-    private val scenePath: String,
+    @Volatile private var scenePath: String,
     private val onFrame: (renderer: SplatRenderer, frameTimeNanos: Long) -> Boolean,
     private val onError: (Throwable) -> Unit,
 ) {
@@ -31,6 +31,16 @@ class RenderThread(
 
     fun surfaceCreated(surface: Surface) = handler.post {
         runCatching { renderer = SplatRenderer.create(surface, scenePath) }.onFailure(onError)
+    }
+
+    /** Replaces the scene: a new renderer on the same surface. */
+    fun setScene(path: String, surface: Surface) = handler.post {
+        scenePath = path
+        Choreographer.getInstance().removeFrameCallback(frameCallback)
+        looping = false
+        renderer?.close()
+        renderer = null
+        runCatching { renderer = SplatRenderer.create(surface, path) }.onFailure(onError)
     }
 
     fun surfaceChanged(surface: Surface) = handler.post {
