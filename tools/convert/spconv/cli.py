@@ -236,6 +236,23 @@ def cmd_compare_scenes(args: argparse.Namespace) -> None:
     _print("render PSNR (dB)", results)
 
 
+def cmd_regress(args: argparse.Namespace) -> None:
+    from .regress import Thresholds, format_report, run
+
+    limits = Thresholds(
+        max_lpips_centre=args.max_lpips_centre,
+        max_lpips_moved=args.max_lpips_moved,
+        max_seconds=args.max_seconds,
+    )
+    report = run(args.scene, args.reference, args.result, limits)
+    print(format_report(report))
+    out = args.report or args.scene.with_suffix(".regress.json")
+    out.write_text(json.dumps(report, indent=2))
+    print(f"report: {out}")
+    if not report["pass"]:
+        raise SystemExit(1)
+
+
 def cmd_bundle(args: argparse.Namespace) -> None:
     predictor = _predictor(args)
     checkpoint = args.checkpoint or download_checkpoint()
@@ -294,6 +311,16 @@ def main() -> None:
     p.add_argument("a", type=Path)
     p.add_argument("b", type=Path)
     p.set_defaults(fn=cmd_compare_scenes)
+
+    p = sub.add_parser("regress", help="check a phone-generated scene against the golden reference")
+    p.add_argument("scene", type=Path, help="the phone's .spscene (tools/bench/generate.sh)")
+    p.add_argument("--reference", type=Path, default=HERE / "build" / "ref.spscene", help="desktop scene of the same photo")
+    p.add_argument("--result", type=Path, help="the phone's generate-*.json, for the timing check")
+    p.add_argument("--report", type=Path, help="where to write the JSON report (default: next to the scene)")
+    p.add_argument("--max-lpips-centre", type=float, default=0.01)
+    p.add_argument("--max-lpips-moved", type=float, default=0.03)
+    p.add_argument("--max-seconds", type=float, default=40.0)
+    p.set_defaults(fn=cmd_regress)
 
     p = sub.add_parser("bundle")
     p.add_argument("--stages", type=Path, default=HERE / "build" / "stages")

@@ -626,6 +626,17 @@ Kotlin, Coroutines/Flow, Hilt, Gradle version catalog. `targetSdk 36`, `compileS
 ## 8. Quality bar: how we prove "rivals Apple"
 
 - **Golden references:** desktop `ml-sharp` FP32 → PLY → renders along fixed trajectories, using SHARP's own camera code.
+- **Regression test, in place (2026-11-05)** [`tools/bench/regress.sh`, `spconv regress`]:
+  - Generates the teaser on the Pixel 9 twice; the warm run is timed.
+  - Checks against the desktop scene:
+    - splat count within 1%;
+    - near / focus depth and motion budget within 5%, far depth within 15% (a noisy q0.999 tail);
+    - LPIPS ≤ 0.01 at the centre eye and ≤ 0.03 at four eyes at ±½ L, each scene with its own camera and budget;
+    - warm wall time ≤ 40 s.
+
+    Writes a JSON report and exits non-zero on failure.
+  - **Today: PASS** (LPIPS 0.003 centre, 0.010–0.018 moved; 33.4 s).
+  - **Replaying the morning's broken fp16 build** (the LayerNorm overflow) **fails 11 of 12 checks**: near depth off 40%, LPIPS 0.40–0.54 at the moved eyes, 54.7 s. Its centre view alone scored 0.023, a narrow fail: flat depth looks right head-on. The off-centre eyes are what catch geometry errors.
 - **Per-stage numerical tests** (depth, Gaussian params, final renders) of the device output vs golden: PSNR, LPIPS, DISTS (the metrics SHARP reports).
 - **Test set** of about 200 photos: portraits, pets, food/macro, landscapes and sky, indoor, night, thin structures (hair, fences, leaves), reflections and glass, and images without EXIF (screenshots, downloads).
 - **Side-by-side** with iPhone (iOS 26) Spatial Scenes on the same photos, via screen recordings with matched tilt, plus Pixel Cinematic. Run a blind preference study.

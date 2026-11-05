@@ -55,6 +55,21 @@ spconv bundle --stages build/stages_fp16 --out bundles/sharp-fp16-gpu --weights 
 whose contribution stays below 4/255 from every reachable eye (`spconv/prune.py`,
 CUDA recommended; about 3.5 min for the default 5 x 5 eye grid on a GTX 1650 Ti).
 
+## Regression test
+
+[`tools/bench/regress.sh`](../bench/regress.sh) generates the reference photo on the
+phone (twice; the warm run is timed) and runs `spconv regress` on the result. It
+checks the header (splat count, depth quantiles, motion budget), the LPIPS of renders
+at the centre eye and four eyes at ±½ of the motion budget against the desktop scene,
+and the wall time. Any failed check exits non-zero. Run it after changing models, the
+generation glue or the app's generation path. It needs `lpips` in the venv
+(`uv pip install lpips`, extra `regress`) and the reference scene:
+
+```bash
+spconv check-split -i photo.jpg --ply build/ref.ply && spconv scene --out build/ref.spscene
+spconv regress phone.spscene --result generate-teaser-fp16.json   # what regress.sh runs
+```
+
 To put a bundle on the phone and benchmark it, use [`tools/bench/run_bench.sh`](../bench/run_bench.sh). It installs the benchmark app, pushes only changed stage files, and runs each stage in a fresh process. The app must create its own folders under `Android/data`, so don't `adb push` a whole bundle directory by hand.
 
 ## Not done yet

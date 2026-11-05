@@ -19,6 +19,10 @@ dependencies = [
   "litert-torch",
 ]
 
+[project.optional-dependencies]
+# spconv regress (golden-scene check of on-device generation)
+regress = ["lpips"]
+
 [project.scripts]
 spconv = "spconv.cli:main"
 
