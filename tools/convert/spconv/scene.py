@@ -176,3 +176,25 @@ def write_scene(
         not_positive_definite=not_pd,
         bytes=out.stat().st_size,
     )
+
+
+def read_scene(path: Path) -> tuple[dict, dict[str, torch.Tensor]]:
+    """Header fields and float32 splat tensors (means, covs [N, 3, 3] in m^2, colors, opacities)."""
+    data = Path(path).read_bytes()
+    fields = struct.unpack_from("<4sIIfIIfffffIf", data)
+    names = ("magic", "version", "count", "f_px", "width", "height", "depth_near", "focus", "depth_far",
+             "max_lateral", "max_medial", "color_space", "cov_scale")
+    header = dict(zip(names, fields))
+    assert header["magic"] == MAGIC and header["version"] == VERSION, header
+    n = header["count"]
+    words = np.frombuffer(data, dtype=np.uint32, count=n * 8, offset=HEADER_BYTES).reshape(n, 8)
+    means = words[:, 0:3].copy().view(np.float32)
+    halves = words[:, 3:8].copy().view(np.uint16).reshape(n, 10).view(np.float16).astype(np.float32)
+    c = halves[:, 0:6] / header["cov_scale"]
+    covs = np.stack((c[:, [0, 1, 2]], c[:, [1, 3, 4]], c[:, [2, 4, 5]]), axis=1)
+    return header, {
+        "means": torch.from_numpy(means.copy()),
+        "covs": torch.from_numpy(covs),
+        "colors": torch.from_numpy(halves[:, 6:9].copy()),
+        "opacities": torch.from_numpy(halves[:, 9].copy()),
+    }

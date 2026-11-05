@@ -17,5 +17,6 @@ dependencyResolutionManagement {
 rootProject.name = "spatial-wallpaper"
 
 include(":benchmark")
+include(":generation")
 include(":render")
 include(":wallpaper")

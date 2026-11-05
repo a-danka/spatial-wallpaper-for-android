@@ -23,6 +23,8 @@ object Stages {
             1024 * 96 * 96,
             1024 * 48 * 48,
         ),
+        // Base values + deltas -> metric Gaussians [1179648, 13]; weightless, CPU.
+        "compose" to listOf(3 * IMG, 2 * IMG, 1, 28 * 768 * 768, 2),
     )
 
     /**

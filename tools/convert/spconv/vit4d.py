@@ -18,12 +18,20 @@ def _conv_weight(linear: nn.Linear) -> torch.Tensor:
     return linear.weight[:, :, None, None]
 
 
+# DINOv2's residual stream reaches |x| ~ 1200 on real photos (high-norm tokens), so
+# (x - mean)^2 hits 1.4e6, beyond fp16's 65504: on the fp16 GPU path the variance became
+# inf and every LayerNorm output collapsed to its bias. Normalising x / 32 instead is the
+# same function (eps scaled to match) and keeps the squares below ~1400 (overflow only
+# past |x| ~ 8000).
+_LN_SCALE = 32.0
+
+
 def _layer_norm(x: torch.Tensor, norm: nn.LayerNorm) -> torch.Tensor:
-    """LayerNorm over the channel dim of [1, C, 1, N]."""
-    mean = x.mean(dim=1, keepdim=True)
-    centered = x - mean
+    """LayerNorm over the channel dim of [1, C, 1, N], safe for fp16 arithmetic."""
+    x = x * (1.0 / _LN_SCALE)
+    centered = x - x.mean(dim=1, keepdim=True)
     var = (centered * centered).mean(dim=1, keepdim=True)
-    x = centered * torch.rsqrt(var + norm.eps)
+    x = centered * torch.rsqrt(var + norm.eps / (_LN_SCALE * _LN_SCALE))
     return x * norm.weight[None, :, None, None] + norm.bias[None, :, None, None]
 
 

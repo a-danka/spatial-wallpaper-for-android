@@ -16,7 +16,7 @@ Desktop tool for Phase 0a of [PLAN.md](../../PLAN.md). It converts Apple's SHARP
 | `depth_tail` | 16 | one 208² window of the 768 grid: state crop 256@104², lat0 crop 1024@26² | disparity window `[1,2,416,416]` |
 | `gaussian_decoder` | 1 | image `[1,3,1536,1536]` in [0,1], disparity, `f_px/width`, lat0 and the 4 features | deltas `[1,28,768,768]` (14 attributes × 2 layers) |
 
-The glue between stages is in [`spconv/pipeline.py`](spconv/pipeline.py): resize, pyramid and patching before the stages; tile cropping and stitching around `depth_tail`; then compose and unproject. It stays in PyTorch, as the reference for the app's C++ port. Only the first 25 patches' lat0/lat1 are used; the app can drop the other 10.
+The glue between stages is in [`spconv/pipeline.py`](spconv/pipeline.py): resize, pyramid and patching before the stages; tile cropping and stitching around `depth_tail`; then compose and unproject. It stays in PyTorch, as the reference for the app's port. Compose and unproject are also exported as a sixth, weightless stage (`compose`, LiteRT CPU), which outputs metric Gaussians with composed covariances ready for `.spscene` packing. Only the first 25 patches' lat0/lat1 are used; the app can drop the other 10.
 
 GPU-driven changes, all checked against ml-sharp with `check-split`:
 

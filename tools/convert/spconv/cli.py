@@ -202,6 +202,30 @@ def cmd_scene(args: argparse.Namespace) -> None:
     _print(f"wrote {args.out}", dataclasses.asdict(info))
 
 
+def cmd_compare_scenes(args: argparse.Namespace) -> None:
+    """Header differences and renders (8-bit sRGB PSNR) of two .spscene files from the
+    same eyes, with the renderer-matching tile renderer (prune.py)."""
+    import torch
+
+    from .prune import Camera, psnr8, render_view
+    from .scene import read_scene
+
+    (ha, a), (hb, b) = read_scene(args.a), read_scene(args.b)
+    _print("headers", {k: (ha[k], hb[k]) for k in ha if k != "magic"})
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    cam = Camera(ha["width"], ha["height"], ha["f_px"], ha["focus"])
+    lateral = ha["max_lateral"]
+    results = {}
+    for ex, ey in ((0.0, 0.0), (0.5, 0.0), (0.0, 0.5), (-0.5, -0.5)):
+        eye = (ex * lateral, ey * lateral, 0.0)
+        images = [
+            render_view(*(s[k].float().to(device) for k in ("means", "covs", "opacities", "colors")), cam, eye, True)[1]
+            for s in (a, b)
+        ]
+        results[f"eye ({ex:+.1f}, {ey:+.1f}) L"] = round(psnr8(images[0], images[1]), 2)
+    _print("render PSNR (dB)", results)
+
+
 def cmd_bundle(args: argparse.Namespace) -> None:
     predictor = _predictor(args)
     checkpoint = args.checkpoint or download_checkpoint()
@@ -255,6 +279,11 @@ def main() -> None:
     p.add_argument("--occlusion-grid", type=int, default=5, help="eyes per axis over the lateral motion box")
     p.add_argument("--screen", help="WxH: also drop splats that never reach this screen's cover crop (e.g. 1080x2424)")
     p.set_defaults(fn=cmd_scene)
+
+    p = sub.add_parser("compare-scenes", help="compare two .spscene files (headers and renders)")
+    p.add_argument("a", type=Path)
+    p.add_argument("b", type=Path)
+    p.set_defaults(fn=cmd_compare_scenes)
 
     p = sub.add_parser("bundle")
     p.add_argument("--stages", type=Path, default=HERE / "build" / "stages")

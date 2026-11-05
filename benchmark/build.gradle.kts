@@ -29,6 +29,7 @@ android {
 }
 
 dependencies {
+    implementation(project(":generation"))
     implementation(libs.litert)
     implementation(libs.litert.gpu)
 }

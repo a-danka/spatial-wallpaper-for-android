@@ -28,6 +28,11 @@
             </intent-filter>
         </activity>
 
+        <!-- End-to-end generation: photo -> .spscene (tools/bench/generate.sh). -->
+        <activity
+            android:name=".GenerateActivity"
+            android:exported="true" />
+
         <service
             android:name=".BenchService"
             android:exported="true"
