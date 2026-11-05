@@ -45,6 +45,7 @@ class SpatialWallpaperService : WallpaperService() {
         // Full resolution in motion too: at the detail-based scale (0.41 on a 12 MP photo)
         // the user saw distracting artefacts while tilting, and prefers quality to battery.
         @Volatile private var motionScale = MOTION_SCALE
+        private var detailScale = MOTION_SCALE  // renderScaleFor: the battery saver's motion scale
         // adb shell setprop log.tag.SpatialWallpaper VERBOSE (read once per engine)
         private val verbose = Log.isLoggable(TAG, Log.VERBOSE)
 
@@ -170,6 +171,7 @@ class SpatialWallpaperService : WallpaperService() {
 
         override fun onVisibilityChanged(visible: Boolean) {
             if (visible) {
+                applyOptions()
                 followChosenScene()
                 camera.recentre()
                 if (motionEnabled) sensors.registerListener(this, rotation, SensorManager.SENSOR_DELAY_GAME)
@@ -196,6 +198,13 @@ class SpatialWallpaperService : WallpaperService() {
         }
 
         override fun onComputeColors(): WallpaperColors? = colors
+
+        /** The app's battery-saver and steady-hands options (read whenever we're shown). */
+        private fun applyOptions() {
+            val options = Scenes.options(this@SpatialWallpaperService)
+            motionScale = if (options.batterySaver) detailScale else MOTION_SCALE
+            camera.wakePx = if (options.steadyHands) STEADY_WAKE_PX else TiltCamera.WAKE_PX
+        }
 
         private fun logDuty() {
             if (visibleSinceMs == 0L) return
@@ -235,7 +244,8 @@ class SpatialWallpaperService : WallpaperService() {
             )
             zoom = z
             val scale = renderScaleFor(scene, width, height, z)  // what pruning evaluates at
-            motionScale = MOTION_SCALE
+            detailScale = scale
+            applyOptions()
             // Screen px per metre of eye motion: sideways f * parallax of the nearest or
             // farthest content; in depth, the half diagonal shrinking at the near depth.
             val cover = maxOf(width / scene.width.toFloat(), height / scene.height.toFloat())
@@ -264,6 +274,8 @@ class SpatialWallpaperService : WallpaperService() {
         const val MIN_MOTION_FRAME_NS = 31_000_000L
         /** Render scale while moving (1 = full resolution; see motionScale). */
         const val MOTION_SCALE = 1f
+        /** Wake threshold (px) with "Ignore small hand movements". */
+        const val STEADY_WAKE_PX = 4f
     }
 }
 
@@ -333,6 +345,9 @@ class TiltCamera(
     private var drawnY = 0f
     private var drawnZ = 0f
     private var sharpShown = false
+
+    /** Target distance from the drawn view (px) that starts rendering ([WAKE_PX] by default). */
+    var wakePx = WAKE_PX
 
     /** Largest eye offsets reachable, as fractions of SHARP's lateral budget (for overscan). */
     val maxEyeXFraction get() = intensity + pageAmount
@@ -406,7 +421,7 @@ class TiltCamera(
         hypot(ax - bx, ay - by) * pxPerMetre + abs(az - bz) * pxPerMetreZ
 
     private fun targetMoved(): Boolean =
-        drawnX.isNaN() || px(targetX(), targetY(), targetZ(), drawnX, drawnY, drawnZ) >= WAKE_PX
+        drawnX.isNaN() || px(targetX(), targetY(), targetZ(), drawnX, drawnY, drawnZ) >= wakePx
 
     /** Advances the spring by dt seconds and says what to draw. */
     fun step(dt: Float): FrameAction {

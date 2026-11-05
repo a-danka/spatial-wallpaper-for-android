@@ -31,6 +31,8 @@ class SharpGenerator(
     private val gpuPrecision: String = "fp16",
     /** If set, intermediate tensors are written here as raw little-endian float32. */
     private val dumpDir: File? = null,
+    /** Polled between steps, patches and tail windows; true stops with a CancellationException. */
+    private val cancelled: () -> Boolean = { false },
 ) {
     private val env = Environment.create()
     private val timings = JSONObject()
@@ -78,6 +80,7 @@ class SharpGenerator(
             val patch = FloatArray(3 * Sharp.VIT * Sharp.VIT)
             step("patch_vit") {
                 for (i in 0 until Sharp.PATCHES) {
+                    checkCancelled()
                     status("patch_vit ${i + 1}/${Sharp.PATCHES}")
                     pyramid[0]!!.patch(i, patch)
                     vit.input(0).writeFloat(patch)
@@ -206,6 +209,7 @@ class SharpGenerator(
         val t2 = 2 * Sharp.TILE
         var k = 0
         for ((ti, wy) in Sharp.windowStarts.withIndex()) for ((tj, wx) in Sharp.windowStarts.withIndex()) {
+            checkCancelled()
             status("depth_tail ${++k}/16")
             crop(body, 256, bodySize, wy / 2, wx / 2, bw, bodyCrop)
             crop(lat0, 1024, latSize, wy / 8, wx / 8, lw, latCrop)
@@ -248,7 +252,12 @@ class SharpGenerator(
         }
     }
 
+    private fun checkCancelled() {
+        if (cancelled()) throw java.util.concurrent.CancellationException("generation cancelled")
+    }
+
     private inline fun <T> step(name: String, block: () -> T): T {
+        checkCancelled()
         val t = SystemClock.elapsedRealtimeNanos()
         val result = block()
         val sum = synchronized(timings) {

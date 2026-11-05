@@ -32,6 +32,26 @@ class SceneGenerationService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent, flags: Int, startId: Int): Int {
+        if (intent.action == ACTION_CANCEL) {
+            // From the app or the notification. The generating thread only polls between
+            // steps, and a model load blocks for seconds inside LiteRT, so don't wait for it:
+            // this process exists only to generate, so report, clean up and end it now.
+            cancelRequested = true
+            if (running) {
+                Log.i(TAG, "generation cancelled")
+                currentJob?.let { base ->
+                    Scenes.scenesDir(this).listFiles { f -> f.name.startsWith("$base.") }?.forEach { it.delete() }
+                    Scenes.photosDir(this).listFiles { f -> f.nameWithoutExtension == base }?.forEach { it.delete() }
+                }
+                broadcast(Intent(ACTION_PROGRESS).putExtra(EXTRA_TEXT, "Cancelled").putExtra(EXTRA_FAILED, true))
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                Process.killProcess(Process.myPid())
+            } else {
+                stopSelf()
+            }
+            return START_NOT_STICKY
+        }
         val photo = File(intent.getStringExtra(EXTRA_PHOTO) ?: return START_NOT_STICKY)
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
@@ -40,17 +60,23 @@ class SceneGenerationService : Service() {
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
         )
+        val cancel = PendingIntent.getService(
+            this, 1, Intent(this, SceneGenerationService::class.java).setAction(ACTION_CANCEL), PendingIntent.FLAG_IMMUTABLE,
+        )
         fun notification(text: String) = Notification.Builder(this, CHANNEL)
             .setContentTitle("Creating spatial scene")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentIntent(open)
+            .addAction(Notification.Action.Builder(null, "Cancel", cancel).build())
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .build()
         startForeground(ID, notification("Starting"), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING)
         if (running) return START_NOT_STICKY  // one photo at a time
         running = true
+        cancelRequested = false
+        currentJob = photo.nameWithoutExtension
 
         val wakeLock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "spatialwallpaper:generate")
@@ -71,8 +97,11 @@ class SceneGenerationService : Service() {
                     manager.notify(ID, notification(text))
                     broadcast(Intent(ACTION_PROGRESS).putExtra(EXTRA_TEXT, text))
                 }
-                val result = SharpGenerator(Scenes.bundleDir(this), Scenes.gpuCache(this), status)
-                    .generate(loadPhoto(photo), full)
+                val result = SharpGenerator(
+                    Scenes.bundleDir(this), Scenes.gpuCache(this), status,
+                    cancelled = { cancelRequested },
+                ).generate(loadPhoto(photo), full)
+                if (cancelRequested) throw java.util.concurrent.CancellationException("generation cancelled")
                 status("Fitting the scene to this screen")
                 val fit = ScenePrep.prepare(full, scene, screenW, screenH)
                 result.put("fit", org.json.JSONObject().put("kept", fit.kept).put("total", fit.total)
@@ -85,8 +114,15 @@ class SceneGenerationService : Service() {
                         .putExtra(EXTRA_SCENE, scene.path),
                 )
             } catch (t: Throwable) {
-                Log.e(TAG, "generation failed", t)
-                broadcast(Intent(ACTION_PROGRESS).putExtra(EXTRA_TEXT, "Failed: $t").putExtra(EXTRA_FAILED, true))
+                val wasCancelled = t is java.util.concurrent.CancellationException
+                if (wasCancelled) Log.i(TAG, "generation cancelled") else Log.e(TAG, "generation failed", t)
+                // Nothing half-made stays behind: no scene means no library entry, so drop the photo copy too.
+                listOf(scene, full, photo).forEach { it.delete() }
+                broadcast(
+                    Intent(ACTION_PROGRESS)
+                        .putExtra(EXTRA_TEXT, if (wasCancelled) "Cancelled" else "Failed: ${t.message ?: t}")
+                        .putExtra(EXTRA_FAILED, true),
+                )
             } finally {
                 booster.stop()
                 wakeLock.release()
@@ -105,6 +141,7 @@ class SceneGenerationService : Service() {
     companion object {
         const val TAG = "SpatialGeneration"
         const val ACTION_PROGRESS = "dev.spatialwallpaper.wallpaper.GENERATION_PROGRESS"
+        const val ACTION_CANCEL = "dev.spatialwallpaper.wallpaper.CANCEL_GENERATION"
         const val EXTRA_PHOTO = "photo"
         const val EXTRA_SCREEN_WIDTH = "screen_width"
         const val EXTRA_SCREEN_HEIGHT = "screen_height"
@@ -114,6 +151,12 @@ class SceneGenerationService : Service() {
         private const val CHANNEL = "generation"
         private const val ID = 1
         @Volatile private var running = false
+        @Volatile private var cancelRequested = false
+        @Volatile private var currentJob: String? = null  // the photo's base name, for cleanup
+
+        fun cancel(context: Context) {
+            context.startService(Intent(context, SceneGenerationService::class.java).setAction(ACTION_CANCEL))
+        }
 
         /** Generates a scene for `photo`, fitted to a portrait screen of this size (px). */
         fun start(context: Context, photo: File, screenWidth: Int, screenHeight: Int) {

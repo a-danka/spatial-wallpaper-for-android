@@ -135,5 +135,25 @@ object Scenes {
         photoOf(context, scene)?.delete()
     }
 
+    /** App-wide wallpaper options. */
+    data class Options(
+        /** Motion frames at the detail-based reduced scale (less battery, softer while moving). */
+        val batterySaver: Boolean = false,
+        /** A larger wake threshold, so hand tremor alone doesn't start rendering. */
+        val steadyHands: Boolean = false,
+    )
+
+    fun options(context: Context): Options {
+        val p = prefs(context)
+        return Options(p.getBoolean("battery_saver", false), p.getBoolean("steady_hands", false))
+    }
+
+    fun setOptions(context: Context, options: Options) {
+        prefs(context).edit()
+            .putBoolean("battery_saver", options.batterySaver)
+            .putBoolean("steady_hands", options.steadyHands)
+            .commit()
+    }
+
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 }

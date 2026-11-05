@@ -582,6 +582,15 @@ Header: version, generator ID and license tag, intrinsics, image size, focus ran
   - The range changes the reachable eyes and the overscan, so applying refits the scene from `<scene>.full.spscene` (`Scenes.refit` → `ScenePrep`, about 6 s).
   - The engine reads the intensity per scene, and reloads a scene whose file changed in place (mtime).
   - **Checked by the user:** the depth change is visible. Log: refit in 6.3 s (1,179,021 → 536,330 splats), overscan zoom 1.111 → 1.079.
+- **Share, cancel and wallpaper options (2026-11-05):**
+  - **Share target:** "Make spatial wallpaper" in the share sheet for images (`ACTION_SEND image/*` on `MainActivity`, `singleTop`). A shared photo goes straight into generation, or gets a message if the model is missing or a scene is already being made.
+  - **Cancel:** in the progress card and in the notification. The first version was polled between steps and patches, which the user found delayed by seconds while a model loaded: a LiteRT load is one blocking native call.
+    - The service now handles cancel at once: it reports "Cancelled", deletes the job's photo copy and partial scene files, removes the notification and ends its `:generate` process. The process exists only to generate, so nothing else is affected.
+    - A failed run cleans up the same way, so the library never shows half-made scenes.
+  - **Wallpaper options** (app-wide, read whenever the wallpaper is shown):
+    - "Save battery while moving": motion frames at the detail-based scale (`renderScaleFor`), the still frame full resolution.
+    - "Ignore small hand movements": the wake threshold rises from 1 to 4 px, so tremor alone doesn't start rendering.
+  - **Checked by the user on the Pixel 9:** sharing from Google Photos; cancel is instant during a model load; both options behave as described.
 - **Still open:** focus point; lock and home scenes chosen separately; Material 3 Expressive components (stable Material 3 for now).
 
 ---

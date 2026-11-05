@@ -43,6 +43,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -86,6 +87,7 @@ class MainActivity : ComponentActivity() {
     private var busyTitle by mutableStateOf("Creating scene")
     private var lastMessage by mutableStateOf<String?>(null)
     private var installing by mutableStateOf<Pair<String, Float>?>(null)  // model copy status
+    private var options by mutableStateOf(Scenes.Options())
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -109,6 +111,8 @@ class MainActivity : ComponentActivity() {
         if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 0)
         }
+        options = Scenes.options(this)
+        handleShare(intent)
         setContent {
             SpatialTheme {
                 App(
@@ -127,8 +131,28 @@ class MainActivity : ComponentActivity() {
                         if (Scenes.fullOf(this, scene) == null) null else Scenes.settings(this, scene).intensity
                     },
                     onDepth = ::adjustDepth,
+                    onCancel = { SceneGenerationService.cancel(this) },
+                    options = options,
+                    onOptions = { Scenes.setOptions(this, it); options = it },
                 )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleShare(intent)
+    }
+
+    /** "Spatial Wallpaper" in the share sheet (e.g. from Google Photos): generate from the shared photo. */
+    private fun handleShare(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_SEND) return
+        val uri = intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java) ?: return
+        intent.action = null  // handle once, not again on recreation
+        when {
+            Scenes.missingStages(this).isNotEmpty() -> lastMessage = "Install the model first, then share the photo again."
+            progress != null -> lastMessage = "A scene is already being created; share the photo again when it's done."
+            else -> startGeneration(uri)
         }
     }
 
@@ -253,6 +277,9 @@ private fun App(
     onInstall: (Uri) -> Unit,
     intensityOf: (File) -> Float?,
     onDepth: (File, Float) -> Unit,
+    onCancel: () -> Unit,
+    options: Scenes.Options,
+    onOptions: (Scenes.Options) -> Unit,
 ) {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
         uri?.let(onPicked)
@@ -296,7 +323,9 @@ private fun App(
                 item(span = { GridItemSpan(2) }) { ModelCard(onInstall = { folderPicker.launch(null) }) }
             }
             if (progress != null) {
-                item(span = { GridItemSpan(2) }) { ProgressCard(busyTitle, progress) }
+                item(span = { GridItemSpan(2) }) {
+                    ProgressCard(busyTitle, progress, onCancel = if (busyTitle == "Creating scene") onCancel else null)
+                }
             } else if (lastMessage != null) {
                 item(span = { GridItemSpan(2) }) { InfoCard("Last run", lastMessage) }
             }
@@ -321,6 +350,7 @@ private fun App(
                     onDelete = { toDelete = scene },
                 )
             }
+            item(span = { GridItemSpan(2) }) { OptionsCard(options, onOptions) }
             item(span = { GridItemSpan(2) }) {
                 Text(
                     "Model: Apple SHARP, under the Apple Machine Learning Research Model License (research use only). " +
@@ -431,7 +461,42 @@ private fun DepthDialog(initial: Float, onDismiss: () -> Unit, onApply: (Float) 
 }
 
 @Composable
-private fun ProgressCard(title: String, text: String) {
+private fun OptionsCard(options: Scenes.Options, onChange: (Scenes.Options) -> Unit) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Wallpaper", style = MaterialTheme.typography.titleMedium)
+            OptionRow(
+                "Save battery while moving",
+                "Draw moving frames at lower resolution; the still image stays sharp.",
+                options.batterySaver,
+            ) { onChange(options.copy(batterySaver = it)) }
+            OptionRow(
+                "Ignore small hand movements",
+                "The scene only moves once you tilt the phone a little more.",
+                options.steadyHands,
+            ) { onChange(options.copy(steadyHands = it)) }
+            Text(
+                "Changes apply the next time the wallpaper is shown.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun OptionRow(title: String, body: String, checked: Boolean, onChecked: (Boolean) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = checked, onCheckedChange = onChecked)
+    }
+}
+
+@Composable
+private fun ProgressCard(title: String, text: String, onCancel: (() -> Unit)? = null) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
@@ -444,6 +509,7 @@ private fun ProgressCard(title: String, text: String) {
                 "You can leave the app; progress continues in the notification.",
                 style = MaterialTheme.typography.bodySmall,
             )
+            if (onCancel != null) TextButton(onClick = onCancel) { Text("Cancel") }
         }
     }
 }
