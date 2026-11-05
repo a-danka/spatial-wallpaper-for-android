@@ -213,14 +213,19 @@ def cmd_compare_scenes(args: argparse.Namespace) -> None:
     (ha, a), (hb, b) = read_scene(args.a), read_scene(args.b)
     _print("headers", {k: (ha[k], hb[k]) for k in ha if k != "magic"})
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    cam = Camera(ha["width"], ha["height"], ha["f_px"], ha["focus"])
-    lateral = ha["max_lateral"]
     results = {}
     for ex, ey in ((0.0, 0.0), (0.5, 0.0), (0.0, 0.5), (-0.5, -0.5)):
-        eye = (ex * lateral, ey * lateral, 0.0)
+        # Each scene with its own camera and motion budget (fractions of its own
+        # max_lateral), as the wallpaper renders it: a uniformly scaled scene then
+        # renders identically.
         images = [
-            render_view(*(s[k].float().to(device) for k in ("means", "covs", "opacities", "colors")), cam, eye, True)[1]
-            for s in (a, b)
+            render_view(
+                *(s[k].float().to(device) for k in ("means", "covs", "opacities", "colors")),
+                Camera(h["width"], h["height"], h["f_px"], h["focus"]),
+                (ex * h["max_lateral"], ey * h["max_lateral"], 0.0),
+                True,
+            )[1]
+            for h, s in ((ha, a), (hb, b))
         ]
         results[f"eye ({ex:+.1f}, {ey:+.1f}) L"] = round(psnr8(images[0], images[1]), 2)
     _print("render PSNR (dB)", results)

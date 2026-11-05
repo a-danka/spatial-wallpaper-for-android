@@ -34,6 +34,11 @@
             android:exported="true" />
 
         <service
+            android:name=".GenerateService"
+            android:exported="true"
+            android:foregroundServiceType="mediaProcessing" />
+
+        <service
             android:name=".BenchService"
             android:exported="true"
             android:foregroundServiceType="mediaProcessing" />

@@ -3,6 +3,7 @@
 #
 #   tools/bench/generate.sh [photo=../_ext/ml-sharp/data/teaser.jpg] [bundle=sharp-fp16-gpu]
 #   PRECISION=fp32 DUMP=1 tools/bench/generate.sh ...   # GPU arithmetic; pull intermediate tensors
+#   MODE=service SCREEN=off ADPF=1 tools/bench/generate.sh ...   # as the app will: FGS, screen off
 #
 # Needs the benchmark APK (./gradlew :benchmark:assembleRelease) and the phone
 # unlocked: generation must run in /top-app (or a foreground service), see PLAN.md §4.2.
@@ -19,7 +20,12 @@ PHOTO="${1:-$ROOT/../_ext/ml-sharp/data/teaser.jpg}"
 BUNDLE="${2:-sharp-fp16-gpu}"
 PRECISION="${PRECISION:-fp16}"
 DUMP="${DUMP:-0}"
+MODE="${MODE:-activity}"  # activity (on screen) or service (mediaProcessing FGS)
+SCREEN="${SCREEN:-on}"  # off: turn the screen off before starting (use with MODE=service)
+ADPF="${ADPF:-0}"
 NAME="$(basename "${PHOTO%.*}")-$PRECISION"
+if [[ $MODE == service ]]; then NAME="$NAME-svc-screen$SCREEN"; fi
+if [[ $ADPF == 1 ]]; then NAME="$NAME-adpf"; fi
 FILES="/sdcard/Android/data/$PKG/files"
 RESULT="$FILES/results/generate-$NAME.json"
 OUT="$ROOT/tools/bench/results/$(date +%Y%m%d-%H%M%S)-generate-$NAME"
@@ -47,15 +53,26 @@ done
 
 "$ADB" shell am force-stop "$PKG"
 "$ADB" shell rm -f "$RESULT"
-"$ADB" shell input keyevent KEYCODE_WAKEUP
+if [[ $SCREEN == off ]]; then
+    "$ADB" shell input keyevent KEYCODE_SLEEP
+    sleep 10  # let the screen state and cgroups settle
+else
+    "$ADB" shell input keyevent KEYCODE_WAKEUP
+fi
 "$ADB" logcat -c
-"$ADB" shell am start -n "$PKG/.GenerateActivity" --es photo "$(basename "$PHOTO")" --es bundle "$BUNDLE" \
-    --es name "$NAME" --es precision "$PRECISION" --ez dump "$([[ $DUMP == 1 ]] && echo true || echo false)" >/dev/null
+extras=(--es photo "$(basename "$PHOTO")" --es bundle "$BUNDLE" --es name "$NAME" --es precision "$PRECISION"
+        --ez dump "$([[ $DUMP == 1 ]] && echo true || echo false)" --ez adpf "$([[ $ADPF == 1 ]] && echo true || echo false)")
+if [[ $MODE == service ]]; then
+    "$ADB" shell am start-foreground-service -n "$PKG/.GenerateService" "${extras[@]}" >/dev/null
+else
+    "$ADB" shell am start -n "$PKG/.GenerateActivity" "${extras[@]}" >/dev/null
+fi
 for _ in $(seq 1 600); do
     "$ADB" shell test -f "$RESULT" && break
     sleep 1
 done
 sleep 1
+if [[ $SCREEN == off ]]; then "$ADB" shell input keyevent KEYCODE_WAKEUP; fi
 "$ADB" logcat -d -s SpatialGenerate:V AndroidRuntime:E > "$OUT/logcat.txt" || true
 "$ADB" pull "$RESULT" "$(host_path "$OUT")/" >/dev/null && cat "$OUT/$(basename "$RESULT")" || {
     echo "no result; last log lines:"

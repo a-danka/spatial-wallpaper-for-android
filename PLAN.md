@@ -6,7 +6,7 @@ Target: Android 16 (API 36) as targetSdk, **minSdk 35 (Android 15)**. **Pixel fi
 
 **Scope decision (settled):** personal, research-only, non-commercial project. Uses Apple's SHARP weights under the Apple ML Research Model License (option A, §3). Not distributed on Play Store; built and sideloaded.
 
-Status: **Phase 0a: a photo becomes a scene entirely on the Pixel 9 in 42 s warm** (5 network stages on the GPU, a weightless `compose` stage on the CPU, Kotlin glue). It renders at 40.6 dB against the desktop reference at the centre eye and 28–30 dB at half the motion range, from about 1% depth error under fp16 GPU arithmetic (§4.2). In the per-stage benchmarks, loads total 14.6 s and compute 24.8 s. Every decoder stage stays under 2 GB. Loads were slow only when the app fell off the big CPU cores. A `mediaProcessing` foreground service with the screen off keeps them fast (about 7 s per ViT with ADPF). See §4.2. Not yet done: an LPIPS check, generation in the foreground service, and quantization. **Phase 0b started:** a Vulkan splat renderer draws the test scene on the Pixel 9 at 8.9 ms/frame (render scale 0.33, visually lossless). That's after compaction, oriented quads, 32 B splats, instanced strips, and pack-time occlusion pruning plus a screen crop (1.17M → 276k splats, 8.8 MB, 59 dB against the full scene). It is still above the 3 ms target. See §5.2. **Phase 1 started:** the wallpaper engine adds overscan from the depths at the image border, a render scale set from magnification, launcher page and zoom motion, and Material You colours (§5.3). It's running as the home-screen wallpaper on the Pixel 9. Facts marked **[code]** were checked in the `ml-sharp` source. Facts marked **[web]** come from secondary sources. **[est]** marks my own estimates, which Phase 0 has to measure.
+Status: **Phase 0a: a photo becomes a scene entirely on the Pixel 9 in 42 s warm** (5 network stages on the GPU, a weightless `compose` stage on the CPU, Kotlin glue). Against the desktop reference it renders at LPIPS 0.003 at the centre eye and at most 0.018 at half the motion range. The remaining difference is sub-pixel parallax from fp16 GPU arithmetic, so the ViTs stay in fp16 (§4.2). In the per-stage benchmarks, loads total 14.6 s and compute 24.8 s. Every decoder stage stays under 2 GB. Loads were slow only when the app fell off the big CPU cores. A `mediaProcessing` foreground service with the screen off keeps them fast (about 7 s per ViT with ADPF). See §4.2. It also runs as a screen-off foreground service with ADPF in 44 s. Not yet done: quantization, and keeping models loaded between photos. **Phase 0b started:** a Vulkan splat renderer draws the test scene on the Pixel 9 at 8.9 ms/frame (render scale 0.33, visually lossless). That's after compaction, oriented quads, 32 B splats, instanced strips, and pack-time occlusion pruning plus a screen crop (1.17M → 276k splats, 8.8 MB, 59 dB against the full scene). It is still above the 3 ms target. See §5.2. **Phase 1 started:** the wallpaper engine adds overscan from the depths at the image border, a render scale set from magnification, launcher page and zoom motion, and Material You colours (§5.3). It's running as the home-screen wallpaper on the Pixel 9. Facts marked **[code]** were checked in the `ml-sharp` source. Facts marked **[web]** come from secondary sources. **[est]** marks my own estimates, which Phase 0 has to measure.
 
 ---
 
@@ -274,7 +274,7 @@ Every decoder stage is under 2 GB. The pipeline's memory peak is now the ViTs **
   - `SharpGenerator`: the six stages run one at a time, inputs and outputs addressed by signature name, tail windows cropped and stitched;
   - `packScene`: a port of `spconv scene` without pruning.
   - Peak Java heap is about 300 MB (`largeHeap`).
-- **Time, warm GPU cache: 42.4 s** for the whole photo-to-scene run: ViT loads about 13 s each; 35 patches 19.9 s; depth 3.6 s; Gaussian decoder 3.9 s; compose 0.4 s; packing 0.4 s. A cold first run (compiling GPU programs) took 169 s.
+- **Time, warm GPU cache: 42.4 s** for the whole photo-to-scene run: ViT loads 5.8 + 6.3 s; 35 patches 18.1 s; depth 3.5 s; Gaussian decoder 3.8 s; compose 0.5 s; packing 1.1 s; decoder loads 1.5 s. A cold first run (compiling GPU programs) took 169 s.
 - **Three bugs that the timing-only benchmarks never exposed:**
   1. **The ViTs' fp16 LayerNorm overflowed.** DINOv2's residual stream reaches |x| ≈ 1200 on real photos, so (x − mean)² reached 1.4e6, beyond fp16's 65504. In 9 of 49 LayerNorms the variance became inf, and the output collapsed to the bias. `patch_enc` was then 157% off, and the depth came out flat (near 0.43 m, far 0.48 m).
      - Fixed in `vit4d._layer_norm` by normalising x/32 with eps/32². It's the same function and doesn't overflow until |x| ≈ 8000.
@@ -298,12 +298,27 @@ Every decoder stage is under 2 GB. The pipeline's memory peak is now the ViTs **
   - Scene header: near 0.714 vs 0.718 m; far 7.49 vs 7.99 m; 1,175,035 vs 1,174,840 splats.
   - **Renders against the desktop scene** (8-bit sRGB PSNR, `spconv compare-scenes`): **40.6 dB at the centre eye**, 30.4 / 29.8 / 27.9 dB at ½ L lateral offsets. The depth error shows up as parallax mismatch once the eye moves.
   - The fp32 GPU arithmetic run was killed by the low-memory killer while loading `image_vit` after `patch_vit`.
+- **Is it visible? No** [LPIPS AlexNet on 8-bit sRGB renders; each scene rendered with its own camera and motion budget, as the wallpaper does]:
+  - The comparison above moved both scenes by the desktop scene's budget, which counts a uniform scale error against the phone.
+  - Half of the disparity error is a single global scale (best fit 0.991). That is invisible in the wallpaper, because the budget (0.08 × diagonal × near depth) scales with the scene.
+  - After the scale, the per-pixel disparity error is 0.18% median and 4.3% at p99.
+  - Phone vs desktop: **LPIPS 0.003 at the centre eye and 0.010–0.018 at ±½ L** (PSNR 30.5–33.6 dB). The difference image is an edge map: sub-pixel shifts, no wrong content.
+  - For scale, SHARP's own novel-view LPIPS against real photos is above 0.1.
+  - **Decision: keep the ViTs in fp16 on the GPU.** fp32 would cost memory (the low-memory kill above) and time, for a difference nobody can compare against while the wallpaper moves.
 - **Next:**
-  - an LPIPS check of the moved views, to decide whether this is visible;
-  - if it is: fp32 GPU arithmetic for the ViTs only (needs the memory problem solved), or find the ops that lose precision in fp16;
-  - generation inside the `mediaProcessing` FGS with ADPF (§4.3);
   - keep the ViT loaded across patches and photos;
   - on-device pruning and screen crop (§5.2).
+
+**Generation in the foreground service, screen off (2026-11-05)** [measured; `GenerateService` (a `mediaProcessing` FGS with a partial wake lock, progress in its notification), `MODE=service SCREEN=off ADPF=1 tools/bench/generate.sh`; warm cache, single runs]:
+
+| Setup | `patch_vit` load | `image_vit` load | 35 patches | Total |
+|---|---|---|---|---|
+| Activity, screen on (`/top-app`) | 5.8 s | 6.3 s | 18.1 s | **42.4 s** |
+| FGS, screen off (`/foreground`) | 7.2 s | 8.8 s | 19.7 s | 49.1 s |
+| **FGS, screen off, ADPF** | 7.5 s | 7.3 s | 18.2 s | **44.0 s** |
+
+- With the ADPF hint session on the generating thread (`AdpfBooster`, now in `:generation`), the screen-off FGS comes within 4% of the on-screen run. Both FGS runs stayed in `/foreground` from start to end. This is the configuration the app's generation worker should use.
+- The scene is identical to the activity run's: 1,175,035 splats.
 
 ### 4.3 Running it well on Android
 

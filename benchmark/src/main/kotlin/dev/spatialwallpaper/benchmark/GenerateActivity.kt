@@ -8,23 +8,17 @@ import android.util.Log
 import android.view.WindowManager
 import android.widget.ScrollView
 import android.widget.TextView
-import dev.spatialwallpaper.generation.SharpGenerator
-import dev.spatialwallpaper.generation.loadPhoto
-import java.io.File
 import kotlin.concurrent.thread
-import org.json.JSONObject
 
 /**
- * End-to-end generation on the phone (Phase 0 exit criterion): photo -> .spscene.
- * Driven by tools/bench/generate.sh:
+ * End-to-end generation (photo -> .spscene) with the app on screen, so the process
+ * keeps the big cores (PLAN.md §4.2). Driven by tools/bench/generate.sh:
  *
  *   am start -n dev.spatialwallpaper.benchmark/.GenerateActivity \
  *       --es photo teaser.jpg --es bundle sharp-fp16-gpu --es name teaser
  *
- * Reads files/photos/<photo> and the stage files in files/models/<bundle>; writes
- * files/scenes/<name>.spscene and files/results/generate-<name>.json. Optional extra
- * focal_px overrides the EXIF-derived focal length. The screen stays on so the process
- * keeps the big cores (see PLAN.md §4.2).
+ * See [GenerateJob] for the extras; --ez init true only creates the app's folders.
+ * [GenerateService] runs the same job as a foreground service.
  */
 class GenerateActivity : Activity() {
     private lateinit var log: TextView
@@ -35,52 +29,20 @@ class GenerateActivity : Activity() {
         setContentView(ScrollView(this).apply { addView(log) })
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
-        val photoName = intent.getStringExtra("photo") ?: "teaser.jpg"
-        val bundle = intent.getStringExtra("bundle") ?: "sharp-fp16-gpu"
-        val name = intent.getStringExtra("name") ?: File(photoName).nameWithoutExtension
-        val focal = if (intent.hasExtra("focal_px")) intent.getFloatExtra("focal_px", 0f) else null
-        val precision = intent.getStringExtra("precision") ?: "fp16"
-        val dump = intent.getBooleanExtra("dump", false)
-        // App-owned folders; adb's shell user can't create usable ones (run_bench.sh).
-        val photos = getExternalFilesDir("photos")!!
-        val results = getExternalFilesDir("results")!!
-        val scenes = getExternalFilesDir("scenes")!!
+        val job = GenerateJob(this, intent) { text ->
+            Log.i(GenerateJob.TAG, text)
+            runOnUiThread { log.append("$text\n") }
+        }
+        job.init()
         if (intent.getBooleanExtra("init", false)) {
-            File(getExternalFilesDir("models"), bundle).mkdirs()
             Process.killProcess(Process.myPid())
             return
         }
-
         thread(name = "generate") {
-            val report = File(results, "generate-$name.json")
-            val result = try {
-                val photo = loadPhoto(File(photos, photoName), focal)
-                SharpGenerator(
-                    File(getExternalFilesDir("models"), bundle), File(filesDir, "gpu_cache"), ::status,
-                    gpuPrecision = precision,
-                    dumpDir = if (dump) getExternalFilesDir("debug/$name") else null,
-                ).generate(photo, File(scenes, "$name.spscene"))
-                    .put("bundle", bundle).put("precision", precision).put("cpuset_end", cpuset())
-            } catch (t: Throwable) {
-                Log.e(TAG, "generation failed", t)
-                JSONObject().put("error", t.toString())
-            }
-            report.writeText(result.toString(2))
-            status("\n${result.toString(2)}")
-            Log.i(TAG, "RESULT $result")
+            val result = job.run(runner = "activity")
+            runOnUiThread { log.append("\n${result.toString(2)}\n") }
             SystemClock.sleep(500)
             Process.killProcess(Process.myPid())
         }
-    }
-
-    private fun status(text: String) {
-        Log.i(TAG, text)
-        runOnUiThread { log.append("$text\n") }
-    }
-
-    private fun cpuset() = runCatching { File("/proc/self/cpuset").readText().trim() }.getOrDefault("?")
-
-    companion object {
-        const val TAG = "SpatialGenerate"
     }
 }
