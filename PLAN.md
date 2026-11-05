@@ -431,6 +431,34 @@ Still open toward the §8 budget: about 7.6 ms of raster plus 1.3 ms of compute 
 - frame pacing: 30 Hz may be enough for tilt parallax;
 - measure on a portrait photo, where cover magnification is about 1× rather than 3.24×.
 
+**Power (2026-11-05)** [measured; `PowerMeter` (API 35 `SystemHealthManager` power monitors: ODPM rails and consumers), `RenderBenchActivity --ez power true`, 20 s per scenario, screen on, renderer drawing as fast as vsync allows; results in `tools/bench/results/*-power`]:
+- **Idle** (one frame drawn, then nothing): GPU 0.8 mW. GPU + memory (DDR, MIF) + interconnect (INT) + CPU rails total **217 mW**; the display rail 154 mW.
+- **Drawing the user's portrait scene continuously**, same rails:
+
+  | Scene, render scale | fps | Rails total | Over idle | Per frame |
+  |---|---|---|---|---|
+  | fitted (618k), 0.41 | 57 | 2.98 W | +2.76 W | 48 mJ |
+  | unpruned (1.18M), 0.41 | 49 | 2.52 W | +2.30 W | 47 mJ |
+  | fitted, 1.0 | 33 | 2.90 W | +2.69 W | 82 mJ |
+
+  The GPU is about a third of it (0.97 W); memory and its controller about half (0.95 + 0.72 W). The display rail rises from 154 to about 250 mW while the content changes.
+- **Pruning saves time but not energy per frame here.** The splats the crop drops were already culled early in the compute pass. Uncapped, the faster scene just renders more frames.
+- **The battery risk is how long the wallpaper renders, not how fast.** At 60 fps, motion costs about 2.9 W. The engine renders whenever the tilt target moves by more than 1e-3 of full tilt, and the re-centring reference keeps the target drifting for seconds after every movement. In a hand, that could mean rendering most of the time the home screen is visible: 30 min/day would be about 1.4 Wh, about 8% of the Pixel 9's roughly 18 Wh battery. That's far from §8's "no measurable battery delta".
+- The two teaser runs returned no readings (the API may rate-limit back-to-back reads) and ran at 120 fps.
+- **Render gating by on-screen motion (2026-11-05)** [`TiltCamera` / `FrameAction`, engine `duty:` log line]:
+  - The camera knows the scene's pixels per metre of eye motion: sideways f·cover·zoom·parallax, and for the dolly the half diagonal over the near depth.
+    - A sensor, page or zoom event only wakes the renderer once the target is ≥ 1 px from the last drawn view.
+    - A motion frame is drawn once the eye has moved ≥ 0.5 px.
+    - The camera settles (snap, one full-resolution frame, stop) below 0.25 px remaining and 3 px/s.
+  - Motion frames are capped at 30 per second by skipping vsyncs.
+  - **Measured:**
+    - Lying on a desk with the home screen visible: 14 frames in 30.6 s, mostly the launcher's zoom-in animation.
+    - **Held in hand and tilted: 524 frames in 21 s (about 25 fps).** Hand tremor and the re-centring drift move content by pixels, so in-hand viewing still renders nearly continuously, now at ≤ 30 fps.
+- **Motion quality: full resolution (user decision).** At the detail-based motion scale (0.41 on a 12 MP photo), the user saw distracting artefacts in the background while tilting, and prefers quality to battery.
+  - Motion frames now also render at scale 1.0: 29.0 ms GPU (p95 33.4), within the 30 fps budget. The switch to sharper detail at settle is gone too. The user confirmed it looks good in hand.
+  - Cost: about 82 mJ per frame → **about 2.5 W while held and moving** (against about 1.4 W at 0.41). Roughly 7% of the battery per half hour of in-hand home-screen time.
+  - Battery stays an open item for §8: a "battery saver" motion scale, a stronger tilt dead-band, or lower motion amplitude are the levers, as user options.
+
 ### 5.3 Camera and motion: replicating the feel
 
 - Port `PinholeCameraModel` exactly: the eye offset sits in the plane, with look-at = `max(2 m, q10 depth)` by default. The user can tap to set focus on the subject. ML Kit Subject Segmentation could auto-pick the focus as the median subject depth.

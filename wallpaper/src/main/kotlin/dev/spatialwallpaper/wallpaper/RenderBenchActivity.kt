@@ -67,6 +67,12 @@ class RenderBenchActivity : Activity() {
         val renderScale = intent.getFloatExtra("scale", 1f)
         val tag = intent.getStringExtra("tag").orEmpty()
         val warmup = 60
+        // --ez power true: also record mean power per rail over the measured frames.
+        // --ez idle true: draw one frame, then nothing, and record power over the same
+        // duration (frames / 60 s): the baseline of a still wallpaper.
+        val meter = if (intent.getBooleanExtra("power", false)) PowerMeter(this) else null
+        val idle = intent.getBooleanExtra("idle", false)
+        var powerStart: PowerMeter.Snapshot? = null
 
         val gpuMs = ArrayList<Double>(frames)
         val cpuMs = ArrayList<Double>(frames)
@@ -87,12 +93,20 @@ class RenderBenchActivity : Activity() {
                     firstFrameNs = frameTimeNanos
                     loadMs = (SystemClock.elapsedRealtime() - createdAt).toDouble()
                 }
+                if (idle) {
+                    renderer.draw(0f, 0f, 0f, zoom)
+                    measureIdle(meter, frames / 60.0, tag, results)
+                    return@RenderThread false  // stop drawing; measureIdle finishes the run
+                }
                 val t = (frameTimeNanos - firstFrameNs) / 1e9
                 val amp = intensity * renderer.scene.maxLateral
                 val angle = 2.0 * PI * t / period
                 renderer.draw((amp * cos(angle)).toFloat(), (0.5 * amp * sin(angle)).toFloat(), 0f, zoom)
                 frame++
-                if (frame == warmup) measureStartNs = frameTimeNanos
+                if (frame == warmup) {
+                    measureStartNs = frameTimeNanos
+                    powerStart = meter?.snapshot()
+                }
                 if (frame > warmup) {
                     // lastGpuMs is the previous frame's GPU time.
                     if (renderer.lastGpuMs >= 0) gpuMs.add(renderer.lastGpuMs)
@@ -102,6 +116,7 @@ class RenderBenchActivity : Activity() {
                 }
                 val done = frame >= warmup + frames
                 if (done) {
+                    val powerEnd = meter?.snapshot()
                     val seconds = (frameTimeNanos - measureStartNs) / 1e9
                     val result = summarize(renderer.scene.toString(), gpuMs, cpuMs, frames / seconds)
                         .put("project_ms_mean", if (projectMs.isEmpty()) -1.0 else projectMs.average())
@@ -109,6 +124,8 @@ class RenderBenchActivity : Activity() {
                         .put("intensity", intensity).put("zoom", zoom).put("debug", debugMode).put("render_scale", renderScale).put("tag", tag)
                         .put("startup_to_first_frame_ms", loadMs)
                         .put("framebuffer", "${renderer.scene.framebufferWidth}x${renderer.scene.framebufferHeight}")
+                    val start = powerStart
+                    if (start != null && powerEnd != null) result.put("power_mw", PowerMeter.averageMilliwatts(start, powerEnd))
                     File(results, "render$tag.json").writeText(result.toString(2))
                     Log.i(TAG, "RESULT $result")
                     runOnUiThread { finish(); Process.killProcess(Process.myPid()) }
@@ -136,6 +153,21 @@ class RenderBenchActivity : Activity() {
             override fun surfaceDestroyed(holder: SurfaceHolder) = render.surfaceDestroyed()
         })
         setContentView(view)
+    }
+
+    /** Waits 3 s for the GPU to idle, then records power over `seconds` without drawing. */
+    private fun measureIdle(meter: PowerMeter?, seconds: Double, tag: String, results: File) {
+        Thread {
+            SystemClock.sleep(3000)
+            val start = meter?.snapshot()
+            SystemClock.sleep((seconds * 1000).toLong())
+            val end = meter?.snapshot()
+            val result = JSONObject().put("idle", true).put("seconds", seconds).put("tag", tag)
+            if (start != null && end != null) result.put("power_mw", PowerMeter.averageMilliwatts(start, end))
+            File(results, "render$tag.json").writeText(result.toString(2))
+            Log.i(TAG, "RESULT $result")
+            runOnUiThread { finish(); Process.killProcess(Process.myPid()) }
+        }.start()
     }
 
     override fun onDestroy() {
