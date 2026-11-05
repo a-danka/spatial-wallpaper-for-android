@@ -33,6 +33,9 @@ class RenderThread(
         runCatching { renderer = SplatRenderer.create(surface, scenePath) }.onFailure(onError)
     }
 
+    /** The scene for the next surface (before one exists). */
+    fun setScenePath(path: String) = handler.post { scenePath = path }
+
     /** Replaces the scene: a new renderer on the same surface. */
     fun setScene(path: String, surface: Surface) = handler.post {
         scenePath = path

@@ -29,7 +29,8 @@ class SpatialWallpaperService : WallpaperService() {
         private val sensors = getSystemService(SensorManager::class.java)
         private val rotation = sensors.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
         // The scene chosen in the app (Scenes); re-read whenever the wallpaper is shown.
-        private var sceneFile = Scenes.wallpaperScene(this@SpatialWallpaperService)
+        // The system preview shows a pending choice; the real wallpaper the committed one.
+        private lateinit var sceneFile: File
         private var surfaceWidth = 0
         private var surfaceHeight = 0
         private val camera = TiltCamera()
@@ -56,8 +57,14 @@ class SpatialWallpaperService : WallpaperService() {
         private var finalFrames = 0
         private var lastDrawNs = 0L
 
+        private fun chosenScene(): File = if (isPreview) {
+            Scenes.previewScene(this@SpatialWallpaperService)
+        } else {
+            Scenes.wallpaperScene(this@SpatialWallpaperService)
+        }
+
         private val render = RenderThread(
-            scenePath = sceneFile.path,
+            scenePath = "",  // set in onCreate, once isPreview is known
             onFrame = { renderer, frameTimeNanos ->
                 val dt = if (lastFrameNs == 0L) 1f / 60f else ((frameTimeNanos - lastFrameNs) / 1e9f).coerceIn(0f, 0.1f)
                 lastFrameNs = frameTimeNanos
@@ -95,6 +102,11 @@ class SpatialWallpaperService : WallpaperService() {
         override fun onCreate(surfaceHolder: SurfaceHolder) {
             super.onCreate(surfaceHolder)
             setOffsetNotificationsEnabled(true)
+            // The system creates a non-preview engine when the user confirms in its
+            // preview: that is when a pending choice becomes the wallpaper.
+            if (!isPreview && Scenes.commitPending(this@SpatialWallpaperService)) Log.i(TAG, "pending scene committed")
+            sceneFile = chosenScene()
+            render.setScenePath(sceneFile.path)
             loadSceneInfo()
         }
 
@@ -113,7 +125,7 @@ class SpatialWallpaperService : WallpaperService() {
 
         /** Switches to the app's chosen scene if it changed while we weren't looking. */
         private fun followChosenScene() {
-            val chosen = Scenes.wallpaperScene(this@SpatialWallpaperService)
+            val chosen = chosenScene()
             if (chosen == sceneFile) return
             sceneFile = chosen
             loadSceneInfo()

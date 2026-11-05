@@ -566,10 +566,14 @@ Header: version, generator ID and license tag, intrinsics, image size, focus ran
 - **Gaps:**
   - The scene from the first app run predates the fit, so it's still unpruned. Scenes generated from now on are fitted.
   - No in-app tilt preview; the system preview stands in.
-  - The chosen scene switches before the user confirms in the system preview.
   - Models install over adb only.
-  - No scene library.
   - Plain views until the Compose UI.
+
+**App, first Compose version (2026-11-05)** [`MainActivity` in Compose with Material 3 (BOM 2026.09.00, activity-compose 1.13.0); `:wallpaper` now compiles against SDK 37 (Compose 1.12 requires it), target stays 36]:
+- **Layout:** large top app bar; "New scene" extended FAB using the system photo picker (`PickVisualMedia`); a card while the model is missing; a progress card while generating (fed by the service's broadcasts; generation continues in its notification); a two-column library of generated scenes. Each card shows the source photo (`ImageDecoder`, EXIF-upright), the date, Set and Delete (delete confirms, and is disabled for the current wallpaper), and a "Wallpaper" badge on the current one. Dynamic colour; AMLR notice at the end.
+- **Confirm-only switching:** "Set" marks the scene pending (`Scenes.setPending`) and opens the system live-wallpaper preview, whose engine shows the pending scene. The wallpaper scene changes only when the system creates a non-preview engine, which happens when the user confirms there (`Scenes.commitPending`, pending choices expire after 10 minutes). Backing out of the preview leaves the wallpaper as it was.
+- **Checked by the user on the Pixel 9:** the library shows their scenes; backing out of the preview keeps the current wallpaper; confirming applies the scene and the badge moves.
+- **Still open:** model install over adb only; per-scene settings (focus, intensity); lock and home scenes chosen separately; Material 3 Expressive components (stable Material 3 for now).
 
 ---
 

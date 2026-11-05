@@ -4,14 +4,23 @@ import android.content.Context
 import java.io.File
 
 /**
- * Where scenes, photos and the model bundle live, and which scene the wallpaper shows.
- * All in the app's external files dir, so adb can push models and pull scenes.
+ * Where scenes, photos and the model bundle live, which scene the wallpaper shows, and
+ * the library of generated scenes. All in the app's external files dir, so adb can
+ * push models and pull scenes.
+ *
+ * Choosing a scene is two-step, so cancelling the system preview changes nothing:
+ * [setPending] marks the scene the preview should show; the engine the system creates
+ * once the user confirms (a non-preview engine) calls [commitPending], which makes it
+ * the wallpaper scene.
  */
 object Scenes {
     const val BUNDLE = "sharp-fp16-gpu"
     private const val PREFS = "spatial"
     private const val KEY_WALLPAPER = "wallpaper_scene"
-    private const val KEY_LAST = "last_scene"
+    private const val KEY_PENDING = "pending_scene"
+    private const val KEY_PENDING_AT = "pending_at"
+    private const val PENDING_MAX_AGE_MS = 10 * 60 * 1000L
+    private const val GENERATED_PREFIX = "photo-"
 
     /** The stage files SharpGenerator loads. */
     val STAGES = listOf("patch_vit", "image_vit", "depth_decoder", "depth_tail", "gaussian_decoder", "compose")
@@ -26,7 +35,7 @@ object Scenes {
         STAGES.filter { !File(bundleDir(context), "$it.tflite").isFile }
 
     /**
-     * The scene the wallpaper draws: the one chosen in the app, else the spike's
+     * The scene the wallpaper draws: the one committed in the app, else the spike's
      * wallpaper.spscene / ref.spscene pushed by adb.
      */
     fun wallpaperScene(context: Context): File {
@@ -36,16 +45,56 @@ object Scenes {
             .firstOrNull { it.isFile } ?: File(dir, "ref.spscene")
     }
 
-    fun setWallpaperScene(context: Context, scene: File) {
-        prefs(context).edit().putString(KEY_WALLPAPER, scene.path).commit()
+    /** The committed scene if one was chosen in the app (null for the adb fallbacks). */
+    fun chosenScene(context: Context): File? =
+        prefs(context).getString(KEY_WALLPAPER, null)?.let(::File)?.takeIf { it.isFile }
+
+    /** What the system's live-wallpaper preview shows: a pending choice, else the wallpaper. */
+    fun previewScene(context: Context): File = pending(context) ?: wallpaperScene(context)
+
+    fun setPending(context: Context, scene: File) {
+        prefs(context).edit()
+            .putString(KEY_PENDING, scene.path)
+            .putLong(KEY_PENDING_AT, System.currentTimeMillis())
+            .commit()
     }
 
-    /** The most recently generated scene, if it still exists. */
-    fun lastScene(context: Context): File? =
-        prefs(context).getString(KEY_LAST, null)?.let(::File)?.takeIf { it.isFile }
+    /** Makes a recent pending choice the wallpaper scene; true if there was one. */
+    fun commitPending(context: Context): Boolean {
+        val scene = pending(context) ?: return false
+        prefs(context).edit()
+            .putString(KEY_WALLPAPER, scene.path)
+            .remove(KEY_PENDING)
+            .remove(KEY_PENDING_AT)
+            .commit()
+        return true
+    }
 
-    fun setLastScene(context: Context, scene: File) {
-        prefs(context).edit().putString(KEY_LAST, scene.path).commit()
+    private fun pending(context: Context): File? {
+        val p = prefs(context)
+        val at = p.getLong(KEY_PENDING_AT, 0L)
+        if (System.currentTimeMillis() - at > PENDING_MAX_AGE_MS) return null
+        return p.getString(KEY_PENDING, null)?.let(::File)?.takeIf { it.isFile }
+    }
+
+    /** Generated scenes, newest first (the fitted ones; not the .full copies). */
+    fun library(context: Context): List<File> =
+        scenesDir(context).listFiles { f ->
+            f.name.startsWith(GENERATED_PREFIX) && f.name.endsWith(".spscene") && !f.name.contains(".full") &&
+                !f.name.contains(".fit")
+        }.orEmpty().sortedByDescending { it.lastModified() }
+
+    /** The photo a scene was generated from. */
+    fun photoOf(context: Context, scene: File): File? {
+        val base = scene.name.removeSuffix(".spscene")
+        return photosDir(context).listFiles { f -> f.nameWithoutExtension == base }?.firstOrNull()
+    }
+
+    /** Deletes a scene with its unpruned copy and its photo. */
+    fun delete(context: Context, scene: File) {
+        val base = scene.name.removeSuffix(".spscene")
+        scenesDir(context).listFiles { f -> f.name.startsWith("$base.") }?.forEach { it.delete() }
+        photoOf(context, scene)?.delete()
     }
 
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

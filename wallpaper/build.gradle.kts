@@ -1,5 +1,6 @@
 plugins {
     alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.compose)
 }
 
 // The minimal app: photo -> on-device scene -> live wallpaper, plus the renderer
@@ -7,7 +8,7 @@ plugins {
 // (PLAN.md §6-7).
 android {
     namespace = "dev.spatialwallpaper.wallpaper"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "dev.spatialwallpaper.wallpaper"
@@ -26,7 +27,16 @@ android {
     }
 }
 
+android {
+    buildFeatures { compose = true }
+}
+
 dependencies {
     implementation(project(":render"))
     implementation(project(":generation"))
+    implementation(platform(libs.compose.bom))
+    implementation(libs.compose.material3)
+    implementation(libs.compose.ui)
+    implementation(libs.compose.foundation)
+    implementation(libs.activity.compose)
 }
