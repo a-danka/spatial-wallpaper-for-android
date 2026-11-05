@@ -467,7 +467,7 @@ Still open toward the §8 budget: about 7.6 ms of raster plus 1.3 ms of compute 
 
 ### 5.3 Camera and motion: replicating the feel
 
-- Port `PinholeCameraModel` exactly: the eye offset sits in the plane, with look-at = `max(2 m, q10 depth)` by default. The user can tap to set focus on the subject. ML Kit Subject Segmentation could auto-pick the focus as the median subject depth.
+- Port `PinholeCameraModel` exactly: the eye offset sits in the plane, with look-at = `max(2 m, q10 depth)` by default. The user can tap to set focus on the subject. **Done:** tap-to-focus, and ML Kit Subject Segmentation picks the subject's front-surface depth automatically (§6).
 - Motion budget: SHARP's 8% diagonal is the maximum; default around 3–5% [tune]; user slider "Depth intensity".
 - **Overscan:** scale the intrinsics so the frame at maximum offset never shows the scene's edge (no black borders). This is computed from the motion budget and is why the crop step adds a margin.
 - **Sensors:** `TYPE_GAME_ROTATION_VECTOR` (no magnetometer jitter). Map device tilt relative to a *slowly re-centring reference* (high-pass filter), so the scene settles wherever the user holds the phone. Use critically-damped spring smoothing and `SENSOR_DELAY_GAME` while visible; unregister when hidden.
@@ -601,7 +601,16 @@ Header: version, generator ID and license tag, intrinsics, image size, focus ran
   - Settings `<scene>.json` now holds intensity and focus, and a refit applies both.
 - **Checked by the user on the Pixel 9:** a home scene and a different lock scene; focus on the subject keeps it still while the rest moves around it.
 - **Always-on display: not supported (user decision, and the battery reasoning above).** With `supportsAmbientMode` the wallpaper would stay visible in AOD (lit OLED pixels, possibly rendering for hours a day); the default black AOD with the clock costs almost nothing.
-- **Still open:** Material 3 Expressive components (stable Material 3 for now); an in-app tilt preview.
+- **Tilt preview and subject focus (2026-11-05):**
+  - **`ScenePlayer`:** the wallpaper engine's core (scene and settings, framing, tilt camera, sensors, render loop with the 30 fps cap and the sharp settle frame, options, logging) moved out of the engine. The engine keeps only wallpaper-specific parts: home/lock scene choice, pending commits, launcher pages and zoom, and Material You colours.
+  - **Preview:** tapping a scene card opens `ScenePreviewActivity`, full screen with its own `ScenePlayer`, so it looks and moves exactly like the wallpaper. Depth and focus can be judged before setting.
+  - **Subject focus:** `SubjectFocus` segments a 512 px upright copy of the photo with ML Kit Subject Segmentation (`play-services-mlkit-subject-segmentation` 16.0.0-beta1; the model is a Play services module fetched on first use). The focus is the 20th-percentile depth of the opaque splats whose centre-eye projections fall in the subject mask (confidence ≥ 0.5), the subject's front surface.
+    - No subject (under 1% of the photo, or under 100 splats): SHARP's default focus.
+    - It runs automatically after each generation, before the fit (focus saved in the scene settings), and through "Focus on the subject" in the Focus dialog.
+  - **Checked by the user on the Pixel 9:** the preview moves like the wallpaper; subject focus works from the dialog and on a new scene (subject covering 13% of a photo).
+  - The very first use failed: ML Kit reported it was still waiting for the module download, after `installModules` had returned. It now retries for up to 30 s. That path is untested, because the model is already on this phone.
+  - Not attempted: filling the photo's edges instead of overscan-cropping them (needs inpainting beyond the border); merging tiny splats (renderer research; to evaluate with the regression test).
+- **Still open:** Material 3 Expressive components (stable Material 3 for now).
 
 ---
 

@@ -39,4 +39,5 @@ dependencies {
     implementation(libs.compose.ui)
     implementation(libs.compose.foundation)
     implementation(libs.activity.compose)
+    implementation(libs.mlkit.subject.segmentation)
 }

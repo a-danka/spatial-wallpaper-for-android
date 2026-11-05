@@ -40,6 +40,13 @@
             </intent-filter>
         </activity>
 
+        <!-- Tilt preview of a scene, with the wallpaper's own ScenePlayer. -->
+        <activity
+            android:name=".ScenePreviewActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen"
+            android:screenOrientation="portrait" />
+
         <!-- Own process: the models' memory never shares a process with the wallpaper. -->
         <service
             android:name=".SceneGenerationService"

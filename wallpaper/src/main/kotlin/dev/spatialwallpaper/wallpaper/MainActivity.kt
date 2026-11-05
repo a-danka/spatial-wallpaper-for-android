@@ -137,7 +137,9 @@ class MainActivity : ComponentActivity() {
                         if (Scenes.fullOf(this, scene) == null) null else Scenes.settings(this, scene).intensity
                     },
                     onDepth = ::adjustDepth,
-                    onFocus = ::adjustFocus,
+                    onFocus = { scene, point -> adjustFocus(scene, point) },
+                    onSubjectFocus = { adjustFocus(it, null, subject = true) },
+                    onPreview = { startActivity(ScenePreviewActivity.intent(this, it)) },
                     onCancel = { SceneGenerationService.cancel(this) },
                     options = options,
                     onOptions = { Scenes.setOptions(this, it); options = it },
@@ -251,8 +253,8 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** Focus on what is at (u, v) of the photo, or SHARP's default focus if null. */
-    private fun adjustFocus(scene: File, point: Pair<Float, Float>?) {
+    /** Focus on what is at (u, v) of the photo; null = on the subject (ML Kit), else SHARP's default. */
+    private fun adjustFocus(scene: File, point: Pair<Float, Float>?, subject: Boolean = false) {
         busyTitle = "Setting focus"
         progress = "Fitting the scene around the new focus"
         lastMessage = null
@@ -260,8 +262,12 @@ class MainActivity : ComponentActivity() {
         thread {
             val message = runCatching {
                 val full = Scenes.fullOf(this, scene) ?: error("no unpruned copy")
-                val focus = point?.let { (u, v) ->
-                    depthAt(full, readSceneGeometry(full), u, v) ?: error("nothing to focus on there")
+                val focus = when {
+                    point != null -> depthAt(full, readSceneGeometry(full), point.first, point.second)
+                        ?: error("nothing to focus on there")
+                    subject -> Scenes.photoOf(this, scene)?.let { SubjectFocus.focusOf(this, it, full) }
+                        ?: error("no clear subject found in this photo")
+                    else -> null
                 }
                 val settings = Scenes.settings(this, scene).copy(focus = focus)
                 Scenes.refit(this, scene, settings, minOf(bounds.width(), bounds.height()), maxOf(bounds.width(), bounds.height()))
@@ -318,6 +324,8 @@ private fun App(
     intensityOf: (File) -> Float?,
     onDepth: (File, Float) -> Unit,
     onFocus: (File, Pair<Float, Float>?) -> Unit,
+    onSubjectFocus: (File) -> Unit,
+    onPreview: (File) -> Unit,
     onCancel: () -> Unit,
     options: Scenes.Options,
     onOptions: (Scenes.Options) -> Unit,
@@ -391,6 +399,7 @@ private fun App(
                     onSet = { onSet(scene) },
                     onDepth = { intensity?.let { toAdjust = scene to it } },
                     onFocus = { toFocus = scene },
+                    onPreview = { onPreview(scene) },
                     onDelete = { toDelete = scene },
                 )
             }
@@ -415,6 +424,7 @@ private fun App(
             scene = scene,
             onDismiss = { toFocus = null },
             onApply = { onFocus(scene, it); toFocus = null },
+            onSubject = { onSubjectFocus(scene); toFocus = null },
         )
     }
 
@@ -478,7 +488,12 @@ private fun InstallCard(text: String, fraction: Float) {
 }
 
 @Composable
-private fun FocusDialog(scene: File, onDismiss: () -> Unit, onApply: (Pair<Float, Float>?) -> Unit) {
+private fun FocusDialog(
+    scene: File,
+    onDismiss: () -> Unit,
+    onApply: (Pair<Float, Float>?) -> Unit,
+    onSubject: () -> Unit,
+) {
     val context = LocalContext.current
     val photo by produceState<ImageBitmap?>(null, scene) {
         value = withContext(Dispatchers.IO) { loadThumbnail(context, scene) }
@@ -494,6 +509,7 @@ private fun FocusDialog(scene: File, onDismiss: () -> Unit, onApply: (Pair<Float
                     "Tap what should stay still as you tilt the phone; nearer and farther things move around it.",
                     style = MaterialTheme.typography.bodyMedium,
                 )
+                FilledTonalButton(onClick = onSubject) { Text("Focus on the subject") }
                 photo?.let { image ->
                     Box(
                         Modifier
@@ -626,13 +642,14 @@ private fun SceneCard(
     onSet: () -> Unit,
     onDepth: () -> Unit,
     onFocus: () -> Unit,
+    onPreview: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val context = LocalContext.current
     val thumbnail by produceState<ImageBitmap?>(null, scene) {
         value = withContext(Dispatchers.IO) { loadThumbnail(context, scene) }
     }
-    Card(modifier = Modifier.fillMaxWidth()) {
+    Card(onClick = onPreview, modifier = Modifier.fillMaxWidth()) {
         Box(Modifier.fillMaxWidth().aspectRatio(0.75f)) {
             thumbnail?.let {
                 Image(it, contentDescription = "Scene photo", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())

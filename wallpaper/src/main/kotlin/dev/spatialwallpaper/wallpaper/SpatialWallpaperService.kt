@@ -3,12 +3,7 @@ package dev.spatialwallpaper.wallpaper
 import android.app.WallpaperColors
 import android.app.WallpaperManager
 import android.app.wallpaper.WallpaperDescription
-import android.hardware.Sensor
-import android.hardware.SensorEvent
-import android.hardware.SensorEventListener
 import android.hardware.SensorManager
-import android.os.SystemClock
-import android.provider.Settings
 import android.service.wallpaper.WallpaperService
 import android.util.Log
 import android.view.SurfaceHolder
@@ -27,40 +22,14 @@ import kotlin.math.hypot
 class SpatialWallpaperService : WallpaperService() {
     override fun onCreateEngine(): Engine = SpatialEngine()
 
-    inner class SpatialEngine : Engine(), SensorEventListener {
-        private val sensors = getSystemService(SensorManager::class.java)
-        private val rotation = sensors.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
-        // The scene chosen in the app (Scenes); re-read whenever the wallpaper is shown.
-        // The system preview shows a pending choice; the real wallpaper the committed one.
-        private lateinit var sceneFile: File
-        private var sceneStamp = 0L  // its mtime: a refit rewrites the file in place
-        private var surfaceWidth = 0
-        private var surfaceHeight = 0
-        private val camera = TiltCamera()
-        private val gpuMs = ArrayList<Double>()
-        private var lastFrameNs = 0L
-        private var geometry: SceneGeometry? = null
-        private var edges: EdgeDepths? = null
+    inner class SpatialEngine : Engine() {
+        // Scene, framing, tilt camera and render loop (shared with the app's preview).
+        private val player = ScenePlayer(this@SpatialWallpaperService, TAG)
         @Volatile private var colors: WallpaperColors? = null
-        @Volatile private var zoom = 1f
-        // Render scale while the eye moves; the frame where it settles renders at 1.0.
-        // Full resolution in motion too: at the detail-based scale (0.41 on a 12 MP photo)
-        // the user saw distracting artefacts while tilting, and prefers quality to battery.
-        @Volatile private var motionScale = MOTION_SCALE
-        private var detailScale = MOTION_SCALE  // renderScaleFor: the battery saver's motion scale
         // adb shell setprop log.tag.SpatialWallpaper VERBOSE (read once per engine)
         private val verbose = Log.isLoggable(TAG, Log.VERBOSE)
 
-        // "Remove animations" (animator duration scale 0): keep the scene still.
-        private val motionEnabled
-            get() = Settings.Global.getFloat(contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f
-
-        // Duty cycle while visible (logged when hidden): what the battery pays for.
-        private var visibleSinceMs = 0L
-        private var motionFrames = 0
-        private var finalFrames = 0
-        private var lastDrawNs = 0L
-
+        /** The system preview shows a pending choice; the real wallpaper the committed one. */
         private fun chosenScene(): File = if (isPreview) {
             Scenes.previewScene(this@SpatialWallpaperService)
         } else {
@@ -73,42 +42,6 @@ class SpatialWallpaperService : WallpaperService() {
             return flags and WallpaperManager.FLAG_LOCK != 0 && flags and WallpaperManager.FLAG_SYSTEM == 0
         }
 
-        private val render = RenderThread(
-            scenePath = "",  // set in onCreate, once isPreview is known
-            onFrame = { renderer, frameTimeNanos ->
-                val dt = if (lastFrameNs == 0L) 1f / 60f else ((frameTimeNanos - lastFrameNs) / 1e9f).coerceIn(0f, 0.1f)
-                lastFrameNs = frameTimeNanos
-                when (camera.step(dt)) {
-                    FrameAction.MOTION -> {
-                        // Motion frames at most 30 per second, whatever the display rate.
-                        if (frameTimeNanos - lastDrawNs >= MIN_MOTION_FRAME_NS) {
-                            renderer.setRenderScale(motionScale)
-                            renderer.draw(camera.eyeX, camera.eyeY, camera.eyeZ, zoom)
-                            camera.markDrawn(sharp = false)
-                            lastDrawNs = frameTimeNanos
-                            motionFrames++
-                            logGpu(renderer.lastGpuMs)
-                        }
-                        true
-                    }
-                    FrameAction.SKIP -> true
-                    FrameAction.FINAL -> {
-                        renderer.setRenderScale(1f)
-                        renderer.draw(camera.eyeX, camera.eyeY, camera.eyeZ, zoom)
-                        camera.markDrawn(sharp = true)
-                        finalFrames++
-                        lastFrameNs = 0L
-                        false  // settled: render on demand
-                    }
-                    FrameAction.IDLE -> {
-                        lastFrameNs = 0L
-                        false
-                    }
-                }
-            },
-            onError = { Log.e(TAG, "render failed", it) },
-        )
-
         override fun onCreate(surfaceHolder: SurfaceHolder) {
             super.onCreate(surfaceHolder)
             setOffsetNotificationsEnabled(true)
@@ -117,94 +50,39 @@ class SpatialWallpaperService : WallpaperService() {
             if (!isPreview && Scenes.commitPending(this@SpatialWallpaperService, wallpaperFlags)) {
                 Log.i(TAG, "pending scene committed for flags $wallpaperFlags")
             }
-            sceneFile = chosenScene()
-            render.setScenePath(sceneFile.path)
-            loadSceneInfo()
+            player.onFraming = { scene, file, width, height -> updateColors(scene, file, width, height) }
+            player.setScene(chosenScene(), null)
         }
 
-        /** Header and border depths of [sceneFile], for framing. */
-        private fun loadSceneInfo() {
-            geometry = null
-            edges = null
-            sceneStamp = sceneFile.lastModified()
-            camera.intensity = Scenes.settings(this@SpatialWallpaperService, sceneFile).intensity
-            runCatching {
-                val scene = readSceneGeometry(sceneFile)
-                // A cropped scene has lost its border splats: use the depths stored before.
-                edges = scene.storedEdges ?: edgeDepths(sceneFile, scene)
-                geometry = scene
-                Log.i(TAG, "scene ${sceneFile.name}: edges $edges")
-            }.onFailure { Log.e(TAG, "no scene", it) }
-        }
-
-        /** Switches to the app's chosen scene if it changed while we weren't looking. */
+        /** Switches to the app's chosen scene if it changed (or was refitted) meanwhile. */
         private fun followChosenScene() {
             val chosen = chosenScene()
-            if (chosen == sceneFile && chosen.lastModified() == sceneStamp) return
-            sceneFile = chosen
-            loadSceneInfo()
-            val surface = surfaceHolder.surface
-            if (surface.isValid) render.setScene(chosen.path, surface)
-            if (surfaceWidth > 0) updateFraming(surfaceWidth, surfaceHeight)
-            camera.invalidate()
+            if (player.isStale(chosen)) player.setScene(chosen, surfaceHolder.surface)
         }
 
-        override fun onSurfaceCreated(holder: SurfaceHolder) {
-            render.surfaceCreated(holder.surface)
-            camera.invalidate()
-            render.requestFrames()  // first frame
-        }
+        override fun onSurfaceCreated(holder: SurfaceHolder) = player.surfaceCreated(holder.surface)
 
-        private fun logGpu(ms: Double) {
-            if (ms >= 0) gpuMs.add(ms)
-            if (gpuMs.size == 300) {
-                val sorted = gpuMs.sorted()
-                Log.i(TAG, "gpu ms/frame over 300 frames: mean %.2f p50 %.2f p95 %.2f".format(
-                    gpuMs.average(), sorted[150], sorted[285]))
-                gpuMs.clear()
-            }
-        }
+        override fun onSurfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) =
+            player.surfaceChanged(holder.surface, width, height)
 
-        override fun onSurfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-            surfaceWidth = width
-            surfaceHeight = height
-            render.surfaceChanged(holder.surface)
-            updateFraming(width, height)
-            camera.invalidate()
-            render.requestFrames()
-        }
-
-        override fun onSurfaceRedrawNeeded(holder: SurfaceHolder) {
-            camera.invalidate()
-            render.requestFrames()
-        }
+        override fun onSurfaceRedrawNeeded(holder: SurfaceHolder) = player.redraw()
 
         override fun onVisibilityChanged(visible: Boolean) {
-            if (visible) {
-                applyOptions()
-                followChosenScene()
-                camera.recentre()
-                if (motionEnabled) sensors.registerListener(this, rotation, SensorManager.SENSOR_DELAY_GAME)
-                visibleSinceMs = SystemClock.elapsedRealtime()
-                render.requestFrames()
-            } else {
-                sensors.unregisterListener(this)
-                render.stopFrames()
-                logDuty()
-            }
+            if (visible) followChosenScene()
+            player.setVisible(visible)
         }
 
         /** Home-screen paging: xOffset runs 0..1 across the launcher's pages. */
         override fun onOffsetsChanged(xOffset: Float, yOffset: Float, xStep: Float, yStep: Float, xPixels: Int, yPixels: Int) {
             if (verbose) Log.v(TAG, "offsets x=$xOffset step=$xStep")
-            if (!motionEnabled || xStep <= 0f || xStep >= 1f) return  // single page: nothing to do
-            if (camera.setPage(2f * xOffset - 1f)) render.requestFrames()
+            if (!player.motionEnabled || xStep <= 0f || xStep >= 1f) return  // single page: nothing to do
+            if (player.camera.setPage(2f * xOffset - 1f)) player.requestFrames()
         }
 
         /** The launcher zooms out (0 none, 1 full) when opening apps or the shade. */
         override fun onZoomChanged(zoom: Float) {
             if (verbose) Log.v(TAG, "zoom $zoom")
-            if (motionEnabled && camera.setZoomOut(zoom)) render.requestFrames()
+            if (player.motionEnabled && player.camera.setZoomOut(zoom)) player.requestFrames()
         }
 
         override fun onComputeColors(): WallpaperColors? = colors
@@ -221,63 +99,15 @@ class SpatialWallpaperService : WallpaperService() {
             if (isVisible) followChosenScene()
         }
 
-        /** The app's battery-saver and steady-hands options (read whenever we're shown). */
-        private fun applyOptions() {
-            val options = Scenes.options(this@SpatialWallpaperService)
-            motionScale = if (options.batterySaver) detailScale else MOTION_SCALE
-            camera.wakePx = if (options.steadyHands) STEADY_WAKE_PX else TiltCamera.WAKE_PX
-        }
-
-        private fun logDuty() {
-            if (visibleSinceMs == 0L) return
-            val seconds = (SystemClock.elapsedRealtime() - visibleSinceMs) / 1000.0
-            visibleSinceMs = 0L
-            Log.i(TAG, "duty: %d motion + %d still frames in %.1f s visible (%.1f frames/s)".format(
-                motionFrames, finalFrames, seconds, (motionFrames + finalFrames) / seconds.coerceAtLeast(0.001)))
-            motionFrames = 0
-            finalFrames = 0
-        }
-
-        override fun onSurfaceDestroyed(holder: SurfaceHolder) {
-            sensors.unregisterListener(this)
-            render.surfaceDestroyed()
-        }
+        override fun onSurfaceDestroyed(holder: SurfaceHolder) = player.surfaceDestroyed()
 
         override fun onDestroy() {
-            render.quit()
+            player.quit()
             super.onDestroy()
         }
 
-        override fun onSensorChanged(event: SensorEvent) {
-            if (camera.onRotationVector(event.values)) render.requestFrames()
-        }
-
-        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
-
-        /** Overscan for this surface size, and Material You colours for its crop. */
-        private fun updateFraming(width: Int, height: Int) {
-            val scene = geometry ?: return
-            val file = sceneFile
-            val z = overscanZoom(
-                scene, edges ?: return, width, height,
-                maxEyeX = camera.maxEyeXFraction * scene.maxLateral,
-                maxEyeY = camera.maxEyeYFraction * scene.maxLateral,
-                maxDollyBack = camera.maxDollyFraction * scene.maxMedial,
-            )
-            zoom = z
-            val scale = renderScaleFor(scene, width, height, z)  // what pruning evaluates at
-            detailScale = scale
-            applyOptions()
-            // Screen px per metre of eye motion: sideways f * parallax of the nearest or
-            // farthest content; in depth, the half diagonal shrinking at the near depth.
-            val cover = maxOf(width / scene.width.toFloat(), height / scene.height.toFloat())
-            val parallax = maxOf(1f / scene.depthNear - 1f / scene.focus, 1f / scene.focus - 1f / scene.depthFar)
-            camera.configure(
-                scene.maxLateral, scene.maxMedial,
-                pxPerMetre = scene.focalPx * cover * z * parallax,
-                pxPerMetreZ = 0.5f * hypot(width.toFloat(), height.toFloat()) / scene.depthNear,
-            )
-            Log.i(TAG, "surface ${width}x$height: overscan zoom %.3f, render scale %.2f".format(z, scale))
+        /** Material You colours for the screen's crop of the scene. */
+        private fun updateColors(scene: SceneGeometry, file: File, width: Int, height: Int) {
             val aspect = width / height.toFloat()
             Thread {
                 runCatching {
@@ -292,12 +122,6 @@ class SpatialWallpaperService : WallpaperService() {
 
     companion object {
         const val TAG = "SpatialWallpaper"
-        /** At most 30 motion frames per second (just under 1/30 s, for vsync jitter). */
-        const val MIN_MOTION_FRAME_NS = 31_000_000L
-        /** Render scale while moving (1 = full resolution; see motionScale). */
-        const val MOTION_SCALE = 1f
-        /** Wake threshold (px) with "Ignore small hand movements". */
-        const val STEADY_WAKE_PX = 4f
     }
 }
 
