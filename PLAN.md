@@ -566,14 +566,23 @@ Header: version, generator ID and license tag, intrinsics, image size, focus ran
 - **Gaps:**
   - The scene from the first app run predates the fit, so it's still unpruned. Scenes generated from now on are fitted.
   - No in-app tilt preview; the system preview stands in.
-  - Models install over adb only.
   - Plain views until the Compose UI.
 
 **App, first Compose version (2026-11-05)** [`MainActivity` in Compose with Material 3 (BOM 2026.09.00, activity-compose 1.13.0); `:wallpaper` now compiles against SDK 37 (Compose 1.12 requires it), target stays 36]:
 - **Layout:** large top app bar; "New scene" extended FAB using the system photo picker (`PickVisualMedia`); a card while the model is missing; a progress card while generating (fed by the service's broadcasts; generation continues in its notification); a two-column library of generated scenes. Each card shows the source photo (`ImageDecoder`, EXIF-upright), the date, Set and Delete (delete confirms, and is disabled for the current wallpaper), and a "Wallpaper" badge on the current one. Dynamic colour; AMLR notice at the end.
 - **Confirm-only switching:** "Set" marks the scene pending (`Scenes.setPending`) and opens the system live-wallpaper preview, whose engine shows the pending scene. The wallpaper scene changes only when the system creates a non-preview engine, which happens when the user confirms there (`Scenes.commitPending`, pending choices expire after 10 minutes). Backing out of the preview leaves the wallpaper as it was.
 - **Checked by the user on the Pixel 9:** the library shows their scenes; backing out of the preview keeps the current wallpaper; confirming applies the scene and the badge moves.
-- **Still open:** model install over adb only; per-scene settings (focus, intensity); lock and home scenes chosen separately; Material 3 Expressive components (stable Material 3 for now).
+- **In-app model install (2026-11-05)** [`ModelInstaller`]:
+  - "Install model" (or "Reinstall model") opens the system folder picker (`OpenDocumentTree`). The user copies the bundle folder to the phone any way they like: USB file transfer, Drive, Files.
+  - The installer checks `manifest.json` (format 1, model id, all six stages, `LICENSE_MODEL` present, byte counts). It copies each stage to a `.part` file while hashing it, verifies the SHA-256, and only then replaces the installed file. So a failed install keeps the old model.
+  - `spconv bundle` now writes all six stages, and `spconv fp16` copies the weightless `compose`. The fp16 bundle's manifest was regenerated: the old one still listed the ViT sizes from before the LayerNorm fix.
+  - **Checked by the user on the Pixel 9:** reinstalled from `Download/sharp-fp16-gpu`.
+- **Per-scene depth (2026-11-05):**
+  - "Depth" on a scene card: a slider from 25% to 100% of SHARP's motion range (default 50%), stored in `<scene>.json`.
+  - The range changes the reachable eyes and the overscan, so applying refits the scene from `<scene>.full.spscene` (`Scenes.refit` → `ScenePrep`, about 6 s).
+  - The engine reads the intensity per scene, and reloads a scene whose file changed in place (mtime).
+  - **Checked by the user:** the depth change is visible. Log: refit in 6.3 s (1,179,021 → 536,330 splats), overscan zoom 1.111 → 1.079.
+- **Still open:** focus point; lock and home scenes chosen separately; Material 3 Expressive components (stable Material 3 for now).
 
 ---
 

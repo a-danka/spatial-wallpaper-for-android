@@ -42,6 +42,7 @@ import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -81,8 +82,10 @@ class MainActivity : ComponentActivity() {
     private var scenes by mutableStateOf<List<File>>(emptyList())
     private var current by mutableStateOf<File?>(null)
     private var missing by mutableStateOf<List<String>>(emptyList())
-    private var progress by mutableStateOf<String?>(null)  // non-null while generating
+    private var progress by mutableStateOf<String?>(null)  // non-null while generating or refitting
+    private var busyTitle by mutableStateOf("Creating scene")
     private var lastMessage by mutableStateOf<String?>(null)
+    private var installing by mutableStateOf<Pair<String, Float>?>(null)  // model copy status
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -94,6 +97,7 @@ class MainActivity : ComponentActivity() {
                 lastMessage = text
                 refresh()
             } else {
+                busyTitle = "Creating scene"
                 progress = text
             }
         }
@@ -112,10 +116,17 @@ class MainActivity : ComponentActivity() {
                     current = current,
                     missing = missing,
                     progress = progress,
+                    busyTitle = busyTitle,
                     lastMessage = lastMessage,
+                    installing = installing,
                     onPicked = ::startGeneration,
                     onSet = ::applyScene,
                     onDelete = { Scenes.delete(this, it); refresh() },
+                    onInstall = ::installModel,
+                    intensityOf = { scene ->
+                        if (Scenes.fullOf(this, scene) == null) null else Scenes.settings(this, scene).intensity
+                    },
+                    onDepth = ::adjustDepth,
                 )
             }
         }
@@ -169,6 +180,44 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun installModel(tree: Uri) {
+        installing = "Checking the bundle" to 0f
+        lastMessage = null
+        thread {
+            val message = try {
+                ModelInstaller.install(this, tree) { text, fraction -> runOnUiThread { installing = text to fraction } }
+                "Model installed. The first scene compiles the GPU programs, so it takes a few minutes longer."
+            } catch (e: Exception) {
+                "Model not installed: ${e.message}"
+            }
+            runOnUiThread {
+                installing = null
+                lastMessage = message
+                refresh()
+            }
+        }
+    }
+
+    private fun adjustDepth(scene: File, intensity: Float) {
+        busyTitle = "Adjusting depth"
+        progress = "Fitting the scene to the new motion range"
+        lastMessage = null
+        val bounds = windowManager.maximumWindowMetrics.bounds
+        thread {
+            val message = runCatching {
+                Scenes.refit(this, scene, intensity, minOf(bounds.width(), bounds.height()), maxOf(bounds.width(), bounds.height()))
+            }.fold(
+                { "Depth set to ${(intensity * 100).toInt()}%." + if (scene == current) " The wallpaper updates the next time it is shown." else "" },
+                { "Could not adjust the depth: ${it.message}" },
+            )
+            runOnUiThread {
+                progress = null
+                lastMessage = message
+                refresh()
+            }
+        }
+    }
+
     private fun applyScene(scene: File) {
         Scenes.setPending(this, scene)
         // The system's live-wallpaper preview, with its own home / lock / both choice.
@@ -195,17 +244,27 @@ private fun App(
     current: File?,
     missing: List<String>,
     progress: String?,
+    busyTitle: String,
     lastMessage: String?,
+    installing: Pair<String, Float>?,
     onPicked: (Uri) -> Unit,
     onSet: (File) -> Unit,
     onDelete: (File) -> Unit,
+    onInstall: (Uri) -> Unit,
+    intensityOf: (File) -> Float?,
+    onDepth: (File, Float) -> Unit,
 ) {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
         uri?.let(onPicked)
     }
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
+        uri?.let(onInstall)
+    }
     var toDelete by remember { mutableStateOf<File?>(null) }
+    var toAdjust by remember { mutableStateOf<Pair<File, Float>?>(null) }
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
-    val canGenerate = missing.isEmpty() && progress == null
+    val busy = progress != null || installing != null
+    val canGenerate = missing.isEmpty() && !busy
 
     Scaffold(
         modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
@@ -231,16 +290,13 @@ private fun App(
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
-            if (missing.isNotEmpty()) {
-                item(span = { GridItemSpan(2) }) {
-                    InfoCard(
-                        "Model not installed",
-                        "Missing: ${missing.joinToString()}. Install the bundle with tools/app/install_models.sh (adb).",
-                    )
-                }
+            if (installing != null) {
+                item(span = { GridItemSpan(2) }) { InstallCard(installing.first, installing.second) }
+            } else if (missing.isNotEmpty()) {
+                item(span = { GridItemSpan(2) }) { ModelCard(onInstall = { folderPicker.launch(null) }) }
             }
             if (progress != null) {
-                item(span = { GridItemSpan(2) }) { ProgressCard(progress) }
+                item(span = { GridItemSpan(2) }) { ProgressCard(busyTitle, progress) }
             } else if (lastMessage != null) {
                 item(span = { GridItemSpan(2) }) { InfoCard("Last run", lastMessage) }
             }
@@ -253,12 +309,15 @@ private fun App(
                     )
                 }
             }
-            items(scenes, key = { it.path }) { scene ->
+            items(scenes, key = { it.path to it.lastModified() }) { scene ->
+                val intensity = intensityOf(scene)
                 SceneCard(
                     scene = scene,
                     isCurrent = scene == current,
-                    busy = progress != null,
+                    busy = busy,
+                    intensity = intensity,
                     onSet = { onSet(scene) },
+                    onDepth = { intensity?.let { toAdjust = scene to it } },
                     onDelete = { toDelete = scene },
                 )
             }
@@ -270,8 +329,19 @@ private fun App(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 8.dp),
                 )
+                if (missing.isEmpty() && !busy) {
+                    TextButton(onClick = { folderPicker.launch(null) }) { Text("Reinstall model") }
+                }
             }
         }
+    }
+
+    toAdjust?.let { (scene, initial) ->
+        DepthDialog(
+            initial = initial,
+            onDismiss = { toAdjust = null },
+            onApply = { onDepth(scene, it); toAdjust = null },
+        )
     }
 
     toDelete?.let { scene ->
@@ -296,13 +366,78 @@ private fun InfoCard(title: String, body: String) {
 }
 
 @Composable
-private fun ProgressCard(text: String) {
+private fun ModelCard(onInstall: () -> Unit) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Install the model", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Scenes are generated on this phone with Apple's SHARP model (about 1.3 GB). Copy the model " +
+                    "bundle folder to the phone (USB file transfer, Drive or Files), then pick that folder.",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Text(
+                "Apple Machine Learning Research Model License: research use only.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            FilledTonalButton(onClick = onInstall) { Text("Install model") }
+        }
+    }
+}
+
+@Composable
+private fun InstallCard(text: String, fraction: Float) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Installing the model", style = MaterialTheme.typography.titleMedium)
+            LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+            Text("$text (${(fraction * 100).toInt()}%)", style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+}
+
+@Composable
+private fun DepthDialog(initial: Float, onDismiss: () -> Unit, onApply: (Float) -> Unit) {
+    var value by remember { mutableStateOf(initial) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Depth") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("How far the view moves as you tilt the phone.", style = MaterialTheme.typography.bodyMedium)
+                Slider(
+                    value = value,
+                    onValueChange = { value = it },
+                    valueRange = Scenes.INTENSITY_RANGE,
+                    steps = 14,
+                )
+                Text(
+                    when {
+                        value < 0.4f -> "Subtle"
+                        value < 0.65f -> "Default"
+                        value < 0.85f -> "Strong"
+                        else -> "Maximum"
+                    } + " (${(value * 100).toInt()}% of the model's range)",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Text(
+                    "More depth crops the photo a little more, so its edges stay hidden.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = { onApply(value) }) { Text("Apply") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun ProgressCard(title: String, text: String) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Creating scene", style = MaterialTheme.typography.titleMedium)
+            Text(title, style = MaterialTheme.typography.titleMedium)
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             Text(text, style = MaterialTheme.typography.bodyMedium)
             Text(
@@ -314,7 +449,15 @@ private fun ProgressCard(text: String) {
 }
 
 @Composable
-private fun SceneCard(scene: File, isCurrent: Boolean, busy: Boolean, onSet: () -> Unit, onDelete: () -> Unit) {
+private fun SceneCard(
+    scene: File,
+    isCurrent: Boolean,
+    busy: Boolean,
+    intensity: Float?,  // null: no unpruned copy, so the depth can't change
+    onSet: () -> Unit,
+    onDepth: () -> Unit,
+    onDelete: () -> Unit,
+) {
     val context = LocalContext.current
     val thumbnail by produceState<ImageBitmap?>(null, scene) {
         value = withContext(Dispatchers.IO) { loadThumbnail(context, scene) }
@@ -347,6 +490,9 @@ private fun SceneCard(scene: File, isCurrent: Boolean, busy: Boolean, onSet: () 
             )
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 FilledTonalButton(onClick = onSet, enabled = !busy) { Text("Set") }
+                TextButton(onClick = onDepth, enabled = intensity != null && !busy) { Text("Depth") }
+            }
+            Row {
                 TextButton(onClick = onDelete, enabled = !isCurrent && !busy) { Text("Delete") }
             }
         }

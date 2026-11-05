@@ -28,10 +28,12 @@ object ScenePrep {
         threshold: Float = THRESHOLD,
         /** Fraction of the screen resolution to evaluate at; null = the motion render scale. */
         evalScale: Float? = null,
+        /** The scene's depth intensity (TiltCamera): sets the reachable eyes and the overscan. */
+        intensity: Float = Scenes.DEFAULT_INTENSITY,
     ): ScenePruner.Result {
         val scene = readSceneGeometry(full)
         val edges = edgeDepths(full, scene)
-        val camera = TiltCamera()
+        val camera = TiltCamera(intensity = intensity)
         val eyeX = camera.maxEyeXFraction * scene.maxLateral
         val eyeY = camera.maxEyeYFraction * scene.maxLateral
         val dolly = camera.maxDollyFraction * scene.maxMedial

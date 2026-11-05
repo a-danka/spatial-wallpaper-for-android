@@ -31,6 +31,7 @@ class SpatialWallpaperService : WallpaperService() {
         // The scene chosen in the app (Scenes); re-read whenever the wallpaper is shown.
         // The system preview shows a pending choice; the real wallpaper the committed one.
         private lateinit var sceneFile: File
+        private var sceneStamp = 0L  // its mtime: a refit rewrites the file in place
         private var surfaceWidth = 0
         private var surfaceHeight = 0
         private val camera = TiltCamera()
@@ -114,6 +115,8 @@ class SpatialWallpaperService : WallpaperService() {
         private fun loadSceneInfo() {
             geometry = null
             edges = null
+            sceneStamp = sceneFile.lastModified()
+            camera.intensity = Scenes.settings(this@SpatialWallpaperService, sceneFile).intensity
             runCatching {
                 val scene = readSceneGeometry(sceneFile)
                 // A cropped scene has lost its border splats: use the depths stored before.
@@ -126,7 +129,7 @@ class SpatialWallpaperService : WallpaperService() {
         /** Switches to the app's chosen scene if it changed while we weren't looking. */
         private fun followChosenScene() {
             val chosen = chosenScene()
-            if (chosen == sceneFile) return
+            if (chosen == sceneFile && chosen.lastModified() == sceneStamp) return
             sceneFile = chosen
             loadSceneInfo()
             val surface = surfaceHolder.surface
@@ -288,8 +291,8 @@ enum class FrameAction {
  * (one sharp frame, then nothing) when the remaining motion is below [SETTLE_PX].
  */
 class TiltCamera(
-    /** Fraction of SHARP's maximum lateral offset reached at full tilt (PLAN: 3-5% of 8%). */
-    private val intensity: Float = 0.5f,
+    /** Fraction of SHARP's maximum lateral offset reached at full tilt (per scene, Scenes.Settings). */
+    var intensity: Float = Scenes.DEFAULT_INTENSITY,
     /** Extra lateral offset (same units) at the first / last launcher page. */
     private val pageAmount: Float = 0.25f,
     /** Fraction of SHARP's maximum medial offset the eye moves back at full launcher zoom. */

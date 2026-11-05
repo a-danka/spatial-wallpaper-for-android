@@ -14,6 +14,7 @@ import argparse
 import gc
 import json
 import logging
+import shutil
 from pathlib import Path
 
 import torch
@@ -161,6 +162,10 @@ def cmd_verify(args: argparse.Namespace) -> None:
 def cmd_fp16(args: argparse.Namespace) -> None:
     for name in args.stage or STAGE_NAMES:
         src, dst = args.stages / f"{name}.tflite", args.out / f"{name}.tflite"
+        if name == "compose":  # weightless: nothing to cast
+            args.out.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, dst)
+            continue
         seconds = cast_weights_fp16(src, dst)
         LOGGER.info(
             "%s: %.0f MB -> %.0f MB in %.0f s", name, src.stat().st_size / 2**20, dst.stat().st_size / 2**20, seconds

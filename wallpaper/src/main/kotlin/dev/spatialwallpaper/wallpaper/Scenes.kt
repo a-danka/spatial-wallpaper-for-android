@@ -90,6 +90,44 @@ object Scenes {
         return photosDir(context).listFiles { f -> f.nameWithoutExtension == base }?.firstOrNull()
     }
 
+    /** Fraction of SHARP's motion budget reached at full tilt (TiltCamera). */
+    const val DEFAULT_INTENSITY = 0.5f
+    val INTENSITY_RANGE = 0.25f..1f
+
+    /** Per-scene choices, kept in <scene>.json next to it. */
+    data class Settings(val intensity: Float = DEFAULT_INTENSITY)
+
+    fun settings(context: Context, scene: File): Settings {
+        val file = settingsFile(context, scene)
+        if (!file.isFile) return Settings()
+        return runCatching {
+            val json = org.json.JSONObject(file.readText())
+            Settings(intensity = json.optDouble("intensity", DEFAULT_INTENSITY.toDouble()).toFloat()
+                .coerceIn(INTENSITY_RANGE))
+        }.getOrDefault(Settings())
+    }
+
+    fun saveSettings(context: Context, scene: File, settings: Settings) {
+        settingsFile(context, scene).writeText(org.json.JSONObject().put("intensity", settings.intensity.toDouble()).toString(2))
+    }
+
+    private fun settingsFile(context: Context, scene: File) =
+        File(scenesDir(context), scene.name.removeSuffix(".spscene") + ".json")
+
+    /** The unpruned scene a fitted one was cut from (needed to refit it). */
+    fun fullOf(context: Context, scene: File): File? =
+        File(scenesDir(context), scene.name.removeSuffix(".spscene") + ".full.spscene").takeIf { it.isFile }
+
+    /**
+     * Refits `scene` from its unpruned copy for a new depth intensity (its framing and
+     * reachable eyes change, so pruning and crop must too) and saves the setting.
+     */
+    fun refit(context: Context, scene: File, intensity: Float, screenWidth: Int, screenHeight: Int) {
+        val full = fullOf(context, scene) ?: error("no unpruned copy of ${scene.name}")
+        ScenePrep.prepare(full, scene, screenWidth, screenHeight, intensity = intensity)
+        saveSettings(context, scene, Settings(intensity))
+    }
+
     /** Deletes a scene with its unpruned copy and its photo. */
     fun delete(context: Context, scene: File) {
         val base = scene.name.removeSuffix(".spscene")

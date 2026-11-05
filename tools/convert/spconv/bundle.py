@@ -64,7 +64,7 @@ def write_bundle(
             "source_sha256": sha256_file(checkpoint),
             "license": "Apple Machine Learning Research Model License (research use only)",
             "notice": AMLR_NOTICE,
-            "modified": "Graph split into 4 stages and converted to LiteRT by spconv"
+            "modified": "Graph split into 6 stages (5 networks + weightless compose) and converted to LiteRT by spconv"
             + (", weights cast to fp16." if weights == "fp16" else "."),
         },
         "target": target,
