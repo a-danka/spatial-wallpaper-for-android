@@ -59,6 +59,7 @@ public:
     const SceneHeader& scene() const { return header_; }
 
     // Splats render at this fraction of the surface resolution, then are upsampled.
+    // Free to change between frames.
     std::string setRenderScale(float scale);
 
     // Cost probes: 0 normal, 1 cull every splat, 2 clamp quads to 1 px, 3 flat fragments.
@@ -105,6 +106,7 @@ private:
     VkImageView offscreenView_ = VK_NULL_HANDLE;
     VkFramebuffer framebuffer_ = VK_NULL_HANDLE;
     float renderScale_ = 1.0f;
+    VkExtent2D activeExtent() const;  // the part of the offscreen target splats render into
     VkRenderPass renderPass_ = VK_NULL_HANDLE;
 
     VkDescriptorSetLayout setLayout_ = VK_NULL_HANDLE;

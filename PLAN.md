@@ -510,7 +510,25 @@ Header: version, generator ID and license tag, intrinsics, image size, focus ran
     - 1,179,500 → **618,383 splats (52%)**.
     - Overscan zoom 1.130 both before and after pruning (the stored edge depths work).
     - **17.0 ms/frame** at 442 × 993 (render scale 0.41).
-    - A portrait photo on a portrait screen loses little to the crop, and its finer grid renders twice the teaser's pixels. So the next renderer work should target this case: render scale versus quality (is 1.1 px per grid cell more than needed?), and a coarser threshold if LPIPS allows.
+    - A portrait photo on a portrait screen loses little to the crop, and its finer grid renders twice the teaser's pixels.
+- **Render scale and threshold on a real portrait scene (2026-11-05)** [the user's scene on the Pixel 9; screenshots compared on the PC for numbers only, then deleted; zoom 1.130]:
+
+  | Render scale | GPU ms/frame | LPIPS vs scale 1 | PSNR vs scale 1 |
+  |---|---|---|---|
+  | 1.0 | 29.1 | — | — |
+  | 0.75 | 22.9 | 0.027 | 42.7 dB |
+  | 0.55 | 18.6 | 0.049 | 38.8 dB |
+  | 0.41 (1.1 px/cell) | 16.2 | **0.106** | 35.5 dB |
+  | 0.27 | 14.4 | 0.24 | 31 dB |
+  | 0.22 | 13.8 | 0.32 | 30 dB |
+
+  - **Correction:** "1.1 px per grid cell is visually lossless" holds for the soft, magnified teaser only. A real 12 MP photo has detail finer than a grid cell, and at 0.41 it is visibly blurred.
+  - Cost hardly depends on scale: about 13 ms of per-splat geometry remains even at 0.22.
+  - **Thresholds:** 8/255 and 16/255 keep 612k and 603k splats against 618k, for 16.0 and 15.4 ms against 16.2. Not worth it; 4/255 stays (64.7 / 60.3 dB, LPIPS ≤ 0.0002 against the unpruned scene).
+- **Sharp when still:** the offscreen target is now allocated at full size, and the render scale only picks the region drawn and upsampled. So the scale is a per-frame choice with nothing recreated, at no cost: 16.3 ms at 0.41, as before.
+  - The engine draws at the motion scale while the eye moves, and at **scale 1.0 on the frame where it settles**. The still wallpaper, which is what is on screen most of the time, is full quality; the 29 ms frame is paid once per settle.
+  - Pruning stays at the motion scale (7.5 s): rendered at full resolution, the scene pruned at 0.41 matches the unpruned one at 64.7 / 60.3 dB, LPIPS ≤ 0.0002. Pruning at full resolution keeps 620k against 618k and takes 17 s.
+- **Lesson:** `am force-stop` of the package makes Android drop the live wallpaper (`SET_LIVE_TO_CLEAR`); the sweep removed the user's wallpaper this way. `RenderBenchActivity` now runs in its own `:bench` process, and `render_bench.sh` no longer force-stops.
 - **Gaps:**
   - The scene from the first app run predates the fit, so it's still unpruned. Scenes generated from now on are fitted.
   - No in-app tilt preview; the system preview stands in.

@@ -17,7 +17,18 @@ import java.io.File
 object ScenePrep {
     private const val TAG = "SpatialPrep"
 
-    fun prepare(full: File, out: File, screenWidth: Int, screenHeight: Int): ScenePruner.Result {
+    /** Smallest alpha * T a splat must reach somewhere to be kept (PLAN.md §5.2). */
+    const val THRESHOLD = 4f / 255f
+
+    fun prepare(
+        full: File,
+        out: File,
+        screenWidth: Int,
+        screenHeight: Int,
+        threshold: Float = THRESHOLD,
+        /** Fraction of the screen resolution to evaluate at; null = the motion render scale. */
+        evalScale: Float? = null,
+    ): ScenePruner.Result {
         val scene = readSceneGeometry(full)
         val edges = edgeDepths(full, scene)
         val camera = TiltCamera()
@@ -25,7 +36,7 @@ object ScenePrep {
         val eyeY = camera.maxEyeYFraction * scene.maxLateral
         val dolly = camera.maxDollyFraction * scene.maxMedial
         val zoom = overscanZoom(scene, edges, screenWidth, screenHeight, eyeX, eyeY, dolly)
-        val scale = renderScaleFor(scene, screenWidth, screenHeight, zoom)
+        val scale = evalScale ?: renderScaleFor(scene, screenWidth, screenHeight, zoom)
         // As SplatRenderer sizes its offscreen target.
         val width = maxOf(1, (screenWidth * scale + 0.5f).toInt())
         val height = maxOf(1, (screenHeight * scale + 0.5f).toInt())
@@ -41,6 +52,7 @@ object ScenePrep {
         val result = ScenePruner.prune(
             full, out, width, height, zoom, eyes,
             edges = floatArrayOf(edges.xNear, edges.yNear, maxOf(edges.xFar, edges.yFar)),
+            threshold = threshold,
         )
         Log.i(TAG, "${full.name}: ${result.kept}/${result.total} splats kept at ${width}x$height, " +
             "zoom %.3f, %d eyes, %.1f s".format(zoom, eyes.size, result.seconds))

@@ -27,9 +27,20 @@ RESULT="$DEVICE_FILES/results/render$TAG.json"
 OUT="$ROOT/tools/bench/results/$(date +%Y%m%d-%H%M%S)-render$TAG"
 mkdir -p "$OUT"
 
+# Never force-stop the package: it also hosts the live wallpaper, and Android drops a
+# force-stopped live wallpaper. The bench activity runs in its own :bench process and
+# exits by itself; wait for the previous one to go.
+wait_bench() {
+    for _ in $(seq 1 60); do
+        [[ -z "$("$ADB" shell pidof "$PKG:bench" | tr -d '')" ]] && return
+        sleep 1
+    done
+    echo "warning: $PKG:bench still running" >&2
+}
+
 "$ADB" install -r -g "$(host_path "$ROOT/wallpaper/build/outputs/apk/release/wallpaper-release.apk")" >/dev/null
 # The app must create its own Android/data folders (see run_bench.sh).
-"$ADB" shell am force-stop "$PKG"
+wait_bench
 "$ADB" shell am start -W -n "$PKG/.RenderBenchActivity" --es scene init >/dev/null
 for _ in $(seq 1 30); do
     "$ADB" shell test -d "$DEVICE_FILES/scenes" && break
@@ -41,7 +52,7 @@ if [[ "$remote_md5" != "$(md5sum "$SCENE" | cut -d' ' -f1)" ]]; then
     "$ADB" push "$(host_path "$SCENE")" "$DEVICE_FILES/scenes/$NAME" >/dev/null
 fi
 
-"$ADB" shell am force-stop "$PKG"
+wait_bench
 "$ADB" shell rm -f "$RESULT"
 "$ADB" shell input keyevent KEYCODE_WAKEUP
 sleep 3

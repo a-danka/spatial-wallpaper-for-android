@@ -51,10 +51,13 @@
             <meta-data android:name="android.service.wallpaper" android:resource="@xml/wallpaper" />
         </service>
 
-        <!-- Renderer benchmark (tools/bench/render_bench.sh); started explicitly by adb. -->
+        <!-- Renderer benchmark (tools/bench/render_bench.sh); started explicitly by adb.
+             Own process: it kills itself when done, and must never take the live
+             wallpaper down with it (force-stopping the package makes Android drop it). -->
         <activity
             android:name=".RenderBenchActivity"
             android:exported="true"
+            android:process=":bench"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen"
             android:screenOrientation="portrait" />
     </application>

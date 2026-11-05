@@ -398,10 +398,11 @@ std::string SplatRenderer::createSwapchain() {
     images_.resize(count);
     vkGetSwapchainImagesKHR(device_, swapchain_, &count, images_.data());
 
-    // Offscreen fp16 target at renderScale_ of the swapchain: splats blend here (linear
-    // light, PLAN.md §5.2), then a filtered blit upsamples into the sRGB swapchain.
-    offscreenExtent_ = {std::max(1u, uint32_t(extent_.width * renderScale_ + 0.5f)),
-                        std::max(1u, uint32_t(extent_.height * renderScale_ + 0.5f))};
+    // Offscreen fp16 target as large as the swapchain: splats blend into its top-left
+    // renderScale_ part (linear light, PLAN.md §5.2), then a filtered blit upsamples that
+    // into the sRGB swapchain. Allocating it at full size makes the scale a per-frame
+    // choice: the wallpaper renders reduced while moving and one sharp frame when still.
+    offscreenExtent_ = extent_;
     VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ici.imageType = VK_IMAGE_TYPE_2D;
     ici.format = kOffscreenFormat;
@@ -434,9 +435,8 @@ std::string SplatRenderer::createSwapchain() {
     fbci.height = offscreenExtent_.height;
     fbci.layers = 1;
     VK_TRY(vkCreateFramebuffer(device_, &fbci, nullptr, &framebuffer_));
-    LOGI("swapchain %ux%u format %d, %zu images, transform %d; splats at %ux%u (scale %.2f)", extent_.width,
-         extent_.height, format_, images_.size(), caps.currentTransform, offscreenExtent_.width,
-         offscreenExtent_.height, renderScale_);
+    LOGI("swapchain %ux%u format %d, %zu images, transform %d", extent_.width, extent_.height, format_,
+         images_.size(), caps.currentTransform);
     return {};
 }
 
@@ -454,12 +454,13 @@ void SplatRenderer::destroySwapchain() {
 
 std::string SplatRenderer::setRenderScale(float scale) {
     scale = std::clamp(scale, 0.1f, 1.0f);
-    if (scale == renderScale_) return {};
-    renderScale_ = scale;
-    if (!device_) return {};
-    vkDeviceWaitIdle(device_);
-    destroySwapchain();
-    return createSwapchain();
+    renderScale_ = scale;  // takes effect on the next draw; nothing to recreate
+    return {};
+}
+
+VkExtent2D SplatRenderer::activeExtent() const {
+    return {std::max(1u, uint32_t(extent_.width * renderScale_ + 0.5f)),
+            std::max(1u, uint32_t(extent_.height * renderScale_ + 0.5f))};
 }
 
 std::string SplatRenderer::createPipeline() {
@@ -598,7 +599,8 @@ FrameStats SplatRenderer::draw(float eyeX, float eyeY, float eyeZ, float zoom) {
     PushConstants pc{};
     const float eye[3] = {eyeX, eyeY, eyeZ};
     lookAt(eye, header_.focus, pc.view);
-    const float w = float(offscreenExtent_.width), h = float(offscreenExtent_.height);
+    const VkExtent2D active = activeExtent();
+    const float w = float(active.width), h = float(active.height);
     const float cover = std::max(w / float(header_.width), h / float(header_.height));
     const float f = header_.focalPx * cover * zoom;
     pc.intrinsics[0] = f;
@@ -653,12 +655,12 @@ FrameStats SplatRenderer::draw(float eyeX, float eyeY, float eyeZ, float zoom) {
     VkRenderPassBeginInfo rpbi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     rpbi.renderPass = renderPass_;
     rpbi.framebuffer = framebuffer_;
-    rpbi.renderArea = {{0, 0}, offscreenExtent_};
+    rpbi.renderArea = {{0, 0}, active};
     rpbi.clearValueCount = 1;
     rpbi.pClearValues = &clear;
     vkCmdBeginRenderPass(commandBuffer_, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
     VkViewport vp{0.0f, 0.0f, w, h, 0.0f, 1.0f};
-    VkRect2D scissor{{0, 0}, offscreenExtent_};
+    VkRect2D scissor{{0, 0}, active};
     vkCmdSetViewport(commandBuffer_, 0, 1, &vp);
     vkCmdSetScissor(commandBuffer_, 0, 1, &scissor);
     vkCmdBindPipeline(commandBuffer_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
@@ -680,7 +682,7 @@ FrameStats SplatRenderer::draw(float eyeX, float eyeY, float eyeZ, float zoom) {
                          0, nullptr, 1, &toDst);
     VkImageBlit blit{};
     blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    blit.srcOffsets[1] = {int32_t(offscreenExtent_.width), int32_t(offscreenExtent_.height), 1};
+    blit.srcOffsets[1] = {int32_t(active.width), int32_t(active.height), 1};
     blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     blit.dstOffsets[1] = {int32_t(extent_.width), int32_t(extent_.height), 1};
     vkCmdBlitImage(commandBuffer_, offscreen_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, images_[imageIndex],

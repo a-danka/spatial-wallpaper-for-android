@@ -37,6 +37,9 @@ class SpatialWallpaperService : WallpaperService() {
         private var edges: EdgeDepths? = null
         @Volatile private var colors: WallpaperColors? = null
         @Volatile private var zoom = 1f
+        // Render scale while the eye moves; the frame where it settles renders at 1.0, so
+        // the still wallpaper (what is on screen most of the time) is full quality.
+        @Volatile private var motionScale = 1f
         // adb shell setprop log.tag.SpatialWallpaper VERBOSE (read once per engine)
         private val verbose = Log.isLoggable(TAG, Log.VERBOSE)
 
@@ -50,6 +53,7 @@ class SpatialWallpaperService : WallpaperService() {
                 val dt = if (lastFrameNs == 0L) 1f / 60f else ((frameTimeNanos - lastFrameNs) / 1e9f).coerceIn(0f, 0.1f)
                 lastFrameNs = frameTimeNanos
                 val moving = camera.step(dt, renderer.scene.maxLateral, renderer.scene.maxMedial)
+                renderer.setRenderScale(if (moving) motionScale else 1f)
                 renderer.draw(camera.eyeX, camera.eyeY, camera.eyeZ, zoom)
                 if (renderer.lastGpuMs >= 0) gpuMs.add(renderer.lastGpuMs)
                 if (gpuMs.size == 300) {
@@ -166,7 +170,7 @@ class SpatialWallpaperService : WallpaperService() {
             )
             zoom = z
             val scale = renderScaleFor(scene, width, height, z)
-            render.withRenderer { it.setRenderScale(scale) }
+            motionScale = scale
             Log.i(TAG, "surface ${width}x$height: overscan zoom %.3f, render scale %.2f".format(z, scale))
             val aspect = width / height.toFloat()
             Thread {

@@ -41,14 +41,20 @@ class RenderBenchActivity : Activity() {
         }
         // --ez fit true: first fit the scene to this screen as the app does after
         // generation (ScenePrep: prune + crop), write <scene>.fit.spscene and render that.
+        // --ef fit_threshold 8 sets the threshold in 1/255 units (file <scene>.fit8.spscene).
         if (intent.getBooleanExtra("fit", false)) {
             val bounds = windowManager.maximumWindowMetrics.bounds
-            val fitted = scene.removeSuffix(".spscene") + ".fit.spscene"
+            val units = intent.getFloatExtra("fit_threshold", ScenePrep.THRESHOLD * 255f)
+            val suffix = (if (intent.hasExtra("fit_threshold")) units.toInt().toString() else "") +
+                (if (intent.hasExtra("fit_scale")) "s" + intent.getFloatExtra("fit_scale", 1f) else "")
+            val fitted = scene.removeSuffix(".spscene") + ".fit$suffix.spscene"
             val r = ScenePrep.prepare(
                 File(scenes, scene), File(scenes, fitted),
                 minOf(bounds.width(), bounds.height()), maxOf(bounds.width(), bounds.height()),
+                threshold = units / 255f,
+                evalScale = if (intent.hasExtra("fit_scale")) intent.getFloatExtra("fit_scale", 1f) else null,
             )
-            File(results, "fit-${scene.removeSuffix(".spscene")}.json").writeText(
+            File(results, "fit-${fitted.removeSuffix(".spscene")}.json").writeText(
                 JSONObject().put("kept", r.kept).put("total", r.total).put("seconds", r.seconds).toString(2),
             )
             scene = fitted
