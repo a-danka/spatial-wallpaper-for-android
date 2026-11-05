@@ -155,6 +155,7 @@ PruneResult pruneScene(const std::string& in, const std::string& out, const Prun
     const int tilesX = (w + kTile - 1) / kTile, tilesY = (h + kTile - 1) / kTile, tiles = tilesX * tilesY;
     const float cover = std::max(float(w) / float(header.width), float(h) / float(header.height));
     const float f = header.focalPx * cover * params.zoom;
+    if (params.focus > 0.0f) header.focus = params.focus;  // framed with, and stored in the output
     std::vector<std::atomic<uint32_t>> best(n);
     for (auto& b : best) b.store(0, std::memory_order_relaxed);
     std::vector<Projected> proj(n);

@@ -591,7 +591,17 @@ Header: version, generator ID and license tag, intrinsics, image size, focus ran
     - "Save battery while moving": motion frames at the detail-based scale (`renderScaleFor`), the still frame full resolution.
     - "Ignore small hand movements": the wake threshold rises from 1 to 4 px, so tremor alone doesn't start rendering.
   - **Checked by the user on the Pixel 9:** sharing from Google Photos; cancel is instant during a model load; both options behave as described.
-- **Still open:** focus point; lock and home scenes chosen separately; Material 3 Expressive components (stable Material 3 for now).
+- **Separate home and lock scenes (2026-11-05):**
+  - One wallpaper service. Each engine knows its screen from `getWallpaperFlags()` (API 34+); a lock-only engine draws the lock scene, falling back to the home one.
+  - On API 36+, the preview engine's `onApplyWallpaper(which)` commits the pending scene to exactly the screens chosen in the system preview (Home, Lock or both). API 35 commits in the new non-preview engine, from its flags.
+  - Cards show "Home", "Lock" or "Home + lock"; neither can be deleted while in use. This replaces §5.1's two-service plan for API 35.
+- **Focus point (2026-11-05):**
+  - "Focus" on a scene card shows the photo; the user taps what should stay still. The depth there is the 20th-percentile depth of the opaque splats within 1.5% of the photo's width of the tap, seen from the centre eye, so the front surface wins.
+  - The scene is refitted around it: the pruner frames with that look-at depth and writes it into the fitted scene's header. The renderer, overscan and motion scaling follow from the header, with no renderer change. "Reset" goes back to SHARP's default (max(2 m, q10)).
+  - Settings `<scene>.json` now holds intensity and focus, and a refit applies both.
+- **Checked by the user on the Pixel 9:** a home scene and a different lock scene; focus on the subject keeps it still while the rest moves around it.
+- **Always-on display: not supported (user decision, and the battery reasoning above).** With `supportsAmbientMode` the wallpaper would stay visible in AOD (lit OLED pixels, possibly rendering for hours a day); the default black AOD with the clock costs almost nothing.
+- **Still open:** Material 3 Expressive components (stable Material 3 for now); an in-app tilt preview.
 
 ---
 

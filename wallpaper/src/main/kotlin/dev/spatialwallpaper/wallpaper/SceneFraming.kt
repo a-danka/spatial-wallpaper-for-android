@@ -147,6 +147,35 @@ fun sceneThumbnail(file: File, scene: SceneGeometry, aspect: Float, cellsAcross:
     return Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888)
 }
 
+/**
+ * Depth (m) of what is at normalised photo position (u, v) in an unpruned scene: the
+ * splats whose centres project (from the centre eye) within 1.5% of the photo's width
+ * of it, opacity >= 0.3, and their 20th-percentile depth, so the front surface wins
+ * over what's behind it. Null if nothing is there.
+ */
+fun depthAt(file: File, scene: SceneGeometry, u: Float, v: Float): Float? {
+    val px = u * scene.width
+    val py = v * scene.height
+    val radius = 0.015f * scene.width
+    val depths = ArrayList<Float>()
+    RandomAccessFile(file, "r").use { raf ->
+        val buf = raf.channel.map(FileChannel.MapMode.READ_ONLY, 0, raf.length()).order(ByteOrder.LITTLE_ENDIAN)
+        val count = buf.getInt(8)
+        for (i in 0 until count) {
+            val o = 64 + 32 * i
+            val z = buf.getFloat(o + 8)
+            if (z <= 0.01f) continue
+            if (Half.toFloat(buf.getShort(o + 30)) < 0.3f) continue
+            val x = scene.focalPx * buf.getFloat(o) / z + scene.width / 2f - px
+            val y = scene.focalPx * buf.getFloat(o + 4) / z + scene.height / 2f - py
+            if (x * x + y * y <= radius * radius) depths.add(z)
+        }
+    }
+    if (depths.isEmpty()) return null
+    depths.sort()
+    return depths[(depths.size * 0.2f).toInt().coerceAtMost(depths.size - 1)]
+}
+
 /** Reads the header fields above without creating a renderer. */
 fun readSceneGeometry(file: File): SceneGeometry {
     RandomAccessFile(file, "r").use { raf ->

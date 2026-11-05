@@ -17,7 +17,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -58,9 +60,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
@@ -82,6 +86,7 @@ import kotlinx.coroutines.withContext
 class MainActivity : ComponentActivity() {
     private var scenes by mutableStateOf<List<File>>(emptyList())
     private var current by mutableStateOf<File?>(null)
+    private var currentLock by mutableStateOf<File?>(null)
     private var missing by mutableStateOf<List<String>>(emptyList())
     private var progress by mutableStateOf<String?>(null)  // non-null while generating or refitting
     private var busyTitle by mutableStateOf("Creating scene")
@@ -118,6 +123,7 @@ class MainActivity : ComponentActivity() {
                 App(
                     scenes = scenes,
                     current = current,
+                    currentLock = currentLock,
                     missing = missing,
                     progress = progress,
                     busyTitle = busyTitle,
@@ -131,6 +137,7 @@ class MainActivity : ComponentActivity() {
                         if (Scenes.fullOf(this, scene) == null) null else Scenes.settings(this, scene).intensity
                     },
                     onDepth = ::adjustDepth,
+                    onFocus = ::adjustFocus,
                     onCancel = { SceneGenerationService.cancel(this) },
                     options = options,
                     onOptions = { Scenes.setOptions(this, it); options = it },
@@ -170,6 +177,7 @@ class MainActivity : ComponentActivity() {
     private fun refresh() {
         scenes = Scenes.library(this)
         current = Scenes.chosenScene(this)
+        currentLock = Scenes.chosenScene(this, lock = true)
         missing = Scenes.missingStages(this)
     }
 
@@ -229,10 +237,41 @@ class MainActivity : ComponentActivity() {
         val bounds = windowManager.maximumWindowMetrics.bounds
         thread {
             val message = runCatching {
-                Scenes.refit(this, scene, intensity, minOf(bounds.width(), bounds.height()), maxOf(bounds.width(), bounds.height()))
+                val settings = Scenes.settings(this, scene).copy(intensity = intensity)
+                Scenes.refit(this, scene, settings, minOf(bounds.width(), bounds.height()), maxOf(bounds.width(), bounds.height()))
             }.fold(
                 { "Depth set to ${(intensity * 100).toInt()}%." + if (scene == current) " The wallpaper updates the next time it is shown." else "" },
                 { "Could not adjust the depth: ${it.message}" },
+            )
+            runOnUiThread {
+                progress = null
+                lastMessage = message
+                refresh()
+            }
+        }
+    }
+
+    /** Focus on what is at (u, v) of the photo, or SHARP's default focus if null. */
+    private fun adjustFocus(scene: File, point: Pair<Float, Float>?) {
+        busyTitle = "Setting focus"
+        progress = "Fitting the scene around the new focus"
+        lastMessage = null
+        val bounds = windowManager.maximumWindowMetrics.bounds
+        thread {
+            val message = runCatching {
+                val full = Scenes.fullOf(this, scene) ?: error("no unpruned copy")
+                val focus = point?.let { (u, v) ->
+                    depthAt(full, readSceneGeometry(full), u, v) ?: error("nothing to focus on there")
+                }
+                val settings = Scenes.settings(this, scene).copy(focus = focus)
+                Scenes.refit(this, scene, settings, minOf(bounds.width(), bounds.height()), maxOf(bounds.width(), bounds.height()))
+                focus
+            }.fold(
+                { focus ->
+                    (if (focus == null) "Focus reset." else "Focus set at %.1f m: that point stays still as you tilt.".format(focus)) +
+                        if (scene == current || scene == currentLock) " The wallpaper updates the next time it is shown." else ""
+                },
+                { "Could not set the focus: ${it.message}" },
             )
             runOnUiThread {
                 progress = null
@@ -266,6 +305,7 @@ private fun SpatialTheme(content: @Composable () -> Unit) {
 private fun App(
     scenes: List<File>,
     current: File?,
+    currentLock: File?,
     missing: List<String>,
     progress: String?,
     busyTitle: String,
@@ -277,6 +317,7 @@ private fun App(
     onInstall: (Uri) -> Unit,
     intensityOf: (File) -> Float?,
     onDepth: (File, Float) -> Unit,
+    onFocus: (File, Pair<Float, Float>?) -> Unit,
     onCancel: () -> Unit,
     options: Scenes.Options,
     onOptions: (Scenes.Options) -> Unit,
@@ -289,6 +330,7 @@ private fun App(
     }
     var toDelete by remember { mutableStateOf<File?>(null) }
     var toAdjust by remember { mutableStateOf<Pair<File, Float>?>(null) }
+    var toFocus by remember { mutableStateOf<File?>(null) }
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val busy = progress != null || installing != null
     val canGenerate = missing.isEmpty() && !busy
@@ -342,11 +384,13 @@ private fun App(
                 val intensity = intensityOf(scene)
                 SceneCard(
                     scene = scene,
-                    isCurrent = scene == current,
+                    isHome = scene == current,
+                    isLock = scene == currentLock,
                     busy = busy,
                     intensity = intensity,
                     onSet = { onSet(scene) },
                     onDepth = { intensity?.let { toAdjust = scene to it } },
+                    onFocus = { toFocus = scene },
                     onDelete = { toDelete = scene },
                 )
             }
@@ -364,6 +408,14 @@ private fun App(
                 }
             }
         }
+    }
+
+    toFocus?.let { scene ->
+        FocusDialog(
+            scene = scene,
+            onDismiss = { toFocus = null },
+            onApply = { onFocus(scene, it); toFocus = null },
+        )
     }
 
     toAdjust?.let { (scene, initial) ->
@@ -423,6 +475,56 @@ private fun InstallCard(text: String, fraction: Float) {
             Text("$text (${(fraction * 100).toInt()}%)", style = MaterialTheme.typography.bodyMedium)
         }
     }
+}
+
+@Composable
+private fun FocusDialog(scene: File, onDismiss: () -> Unit, onApply: (Pair<Float, Float>?) -> Unit) {
+    val context = LocalContext.current
+    val photo by produceState<ImageBitmap?>(null, scene) {
+        value = withContext(Dispatchers.IO) { loadThumbnail(context, scene) }
+    }
+    var point by remember { mutableStateOf<Pair<Float, Float>?>(null) }
+    val marker = MaterialTheme.colorScheme.primary
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Focus") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Tap what should stay still as you tilt the phone; nearer and farther things move around it.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                photo?.let { image ->
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(image.width.toFloat() / image.height)
+                            .pointerInput(Unit) {
+                                detectTapGestures { tap ->
+                                    point = (tap.x / size.width).coerceIn(0f, 1f) to (tap.y / size.height).coerceIn(0f, 1f)
+                                }
+                            },
+                    ) {
+                        Image(image, contentDescription = "Scene photo", modifier = Modifier.fillMaxSize())
+                        point?.let { (u, v) ->
+                            Canvas(Modifier.fillMaxSize()) {
+                                val c = androidx.compose.ui.geometry.Offset(u * size.width, v * size.height)
+                                drawCircle(Color.White, radius = 14.dp.toPx(), center = c)
+                                drawCircle(marker, radius = 10.dp.toPx(), center = c)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { onApply(point) }, enabled = point != null) { Text("Apply") } },
+        dismissButton = {
+            Row {
+                TextButton(onClick = { onApply(null) }) { Text("Reset") }
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+            }
+        },
+    )
 }
 
 @Composable
@@ -517,11 +619,13 @@ private fun ProgressCard(title: String, text: String, onCancel: (() -> Unit)? = 
 @Composable
 private fun SceneCard(
     scene: File,
-    isCurrent: Boolean,
+    isHome: Boolean,
+    isLock: Boolean,
     busy: Boolean,
     intensity: Float?,  // null: no unpruned copy, so the depth can't change
     onSet: () -> Unit,
     onDepth: () -> Unit,
+    onFocus: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -533,14 +637,18 @@ private fun SceneCard(
             thumbnail?.let {
                 Image(it, contentDescription = "Scene photo", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
             }
-            if (isCurrent) {
+            if (isHome || isLock) {
                 Surface(
                     color = MaterialTheme.colorScheme.primaryContainer,
                     shape = MaterialTheme.shapes.small,
                     modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
                 ) {
                     Text(
-                        "Wallpaper",
+                        when {
+                            isHome && isLock -> "Home + lock"
+                            isHome -> "Home"
+                            else -> "Lock"
+                        },
                         style = MaterialTheme.typography.labelMedium,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                     )
@@ -559,7 +667,8 @@ private fun SceneCard(
                 TextButton(onClick = onDepth, enabled = intensity != null && !busy) { Text("Depth") }
             }
             Row {
-                TextButton(onClick = onDelete, enabled = !isCurrent && !busy) { Text("Delete") }
+                TextButton(onClick = onFocus, enabled = intensity != null && !busy) { Text("Focus") }
+                TextButton(onClick = onDelete, enabled = !isHome && !isLock && !busy) { Text("Delete") }
             }
         }
     }

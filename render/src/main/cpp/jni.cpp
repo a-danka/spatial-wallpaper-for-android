@@ -80,12 +80,13 @@ JNIEXPORT void JNICALL Java_dev_spatialwallpaper_render_SplatRenderer_nativeDest
 // Writes {total, kept, seconds} into statsOut; returns an error or null.
 JNIEXPORT jstring JNICALL Java_dev_spatialwallpaper_render_ScenePruner_nativePrune(
     JNIEnv* env, jclass, jstring in, jstring out, jint width, jint height, jfloat zoom, jfloat threshold,
-    jfloatArray eyes, jfloatArray edges, jdoubleArray statsOut) {
+    jfloat focus, jfloatArray eyes, jfloatArray edges, jdoubleArray statsOut) {
     spatial::PruneParams params;
     params.width = width;
     params.height = height;
     params.zoom = zoom;
     params.threshold = threshold;
+    params.focus = focus;
     const jsize ne = env->GetArrayLength(eyes) / 3;
     std::vector<float> e(size_t(ne) * 3);
     env->GetFloatArrayRegion(eyes, 0, ne * 3, e.data());

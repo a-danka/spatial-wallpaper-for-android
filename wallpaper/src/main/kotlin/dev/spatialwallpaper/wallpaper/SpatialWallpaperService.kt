@@ -1,6 +1,8 @@
 package dev.spatialwallpaper.wallpaper
 
 import android.app.WallpaperColors
+import android.app.WallpaperManager
+import android.app.wallpaper.WallpaperDescription
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -62,7 +64,13 @@ class SpatialWallpaperService : WallpaperService() {
         private fun chosenScene(): File = if (isPreview) {
             Scenes.previewScene(this@SpatialWallpaperService)
         } else {
-            Scenes.wallpaperScene(this@SpatialWallpaperService)
+            Scenes.wallpaperScene(this@SpatialWallpaperService, lock = isLockOnly())
+        }
+
+        /** This engine draws the lock screen only (home has its own wallpaper or engine). */
+        private fun isLockOnly(): Boolean {
+            val flags = wallpaperFlags
+            return flags and WallpaperManager.FLAG_LOCK != 0 && flags and WallpaperManager.FLAG_SYSTEM == 0
         }
 
         private val render = RenderThread(
@@ -104,9 +112,11 @@ class SpatialWallpaperService : WallpaperService() {
         override fun onCreate(surfaceHolder: SurfaceHolder) {
             super.onCreate(surfaceHolder)
             setOffsetNotificationsEnabled(true)
-            // The system creates a non-preview engine when the user confirms in its
-            // preview: that is when a pending choice becomes the wallpaper.
-            if (!isPreview && Scenes.commitPending(this@SpatialWallpaperService)) Log.i(TAG, "pending scene committed")
+            // API 35: the system creates a non-preview engine when the user confirms in its
+            // preview, with flags for the chosen screens. (API 36+ commits in onApplyWallpaper.)
+            if (!isPreview && Scenes.commitPending(this@SpatialWallpaperService, wallpaperFlags)) {
+                Log.i(TAG, "pending scene committed for flags $wallpaperFlags")
+            }
             sceneFile = chosenScene()
             render.setScenePath(sceneFile.path)
             loadSceneInfo()
@@ -198,6 +208,18 @@ class SpatialWallpaperService : WallpaperService() {
         }
 
         override fun onComputeColors(): WallpaperColors? = colors
+
+        /** API 36+: the preview is about to be applied to `which` (home and/or lock). */
+        override fun onApplyWallpaper(which: Int): WallpaperDescription? {
+            if (Scenes.commitPending(this@SpatialWallpaperService, which)) Log.i(TAG, "pending scene applied to $which")
+            return super.onApplyWallpaper(which)
+        }
+
+        /** Home / lock assignment changed (e.g. the other screen got another wallpaper). */
+        override fun onWallpaperFlagsChanged(which: Int) {
+            super.onWallpaperFlagsChanged(which)
+            if (isVisible) followChosenScene()
+        }
 
         /** The app's battery-saver and steady-hands options (read whenever we're shown). */
         private fun applyOptions() {

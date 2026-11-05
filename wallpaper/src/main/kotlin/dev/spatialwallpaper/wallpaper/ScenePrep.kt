@@ -30,8 +30,10 @@ object ScenePrep {
         evalScale: Float? = null,
         /** The scene's depth intensity (TiltCamera): sets the reachable eyes and the overscan. */
         intensity: Float = Scenes.DEFAULT_INTENSITY,
+        /** Look-at depth (m), the point that stays still; null = SHARP's default from the header. */
+        focus: Float? = null,
     ): ScenePruner.Result {
-        val scene = readSceneGeometry(full)
+        val scene = readSceneGeometry(full).let { if (focus != null) it.copy(focus = focus) else it }
         val edges = edgeDepths(full, scene)
         val camera = TiltCamera(intensity = intensity)
         val eyeX = camera.maxEyeXFraction * scene.maxLateral
@@ -55,6 +57,7 @@ object ScenePrep {
             full, out, width, height, zoom, eyes,
             edges = floatArrayOf(edges.xNear, edges.yNear, maxOf(edges.xFar, edges.yFar)),
             threshold = threshold,
+            focus = focus,
         )
         Log.i(TAG, "${full.name}: ${result.kept}/${result.total} splats kept at ${width}x$height, " +
             "zoom %.3f, %d eyes, %.1f s".format(zoom, eyes.size, result.seconds))

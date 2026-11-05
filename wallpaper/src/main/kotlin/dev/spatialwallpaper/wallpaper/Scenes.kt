@@ -1,5 +1,6 @@
 package dev.spatialwallpaper.wallpaper
 
+import android.app.WallpaperManager
 import android.content.Context
 import java.io.File
 
@@ -16,7 +17,8 @@ import java.io.File
 object Scenes {
     const val BUNDLE = "sharp-fp16-gpu"
     private const val PREFS = "spatial"
-    private const val KEY_WALLPAPER = "wallpaper_scene"
+    private const val KEY_WALLPAPER = "wallpaper_scene"  // home screen (and lock, unless KEY_LOCK)
+    private const val KEY_LOCK = "lock_scene"
     private const val KEY_PENDING = "pending_scene"
     private const val KEY_PENDING_AT = "pending_at"
     private const val PENDING_MAX_AGE_MS = 10 * 60 * 1000L
@@ -38,16 +40,22 @@ object Scenes {
      * The scene the wallpaper draws: the one committed in the app, else the spike's
      * wallpaper.spscene / ref.spscene pushed by adb.
      */
-    fun wallpaperScene(context: Context): File {
+    fun wallpaperScene(context: Context, lock: Boolean = false): File {
         val dir = scenesDir(context)
-        val chosen = prefs(context).getString(KEY_WALLPAPER, null)?.let(::File)
-        return listOfNotNull(chosen, File(dir, "wallpaper.spscene"), File(dir, "ref.spscene"))
+        return listOfNotNull(chosenScene(context, lock), File(dir, "wallpaper.spscene"), File(dir, "ref.spscene"))
             .firstOrNull { it.isFile } ?: File(dir, "ref.spscene")
     }
 
-    /** The committed scene if one was chosen in the app (null for the adb fallbacks). */
-    fun chosenScene(context: Context): File? =
-        prefs(context).getString(KEY_WALLPAPER, null)?.let(::File)?.takeIf { it.isFile }
+    /**
+     * The committed scene of the home screen, or of the lock screen (which falls back to
+     * the home one), if chosen in the app; null for the adb fallbacks.
+     */
+    fun chosenScene(context: Context, lock: Boolean = false): File? {
+        val p = prefs(context)
+        val home = p.getString(KEY_WALLPAPER, null)?.let(::File)?.takeIf { it.isFile }
+        if (!lock) return home
+        return p.getString(KEY_LOCK, null)?.let(::File)?.takeIf { it.isFile } ?: home
+    }
 
     /** What the system's live-wallpaper preview shows: a pending choice, else the wallpaper. */
     fun previewScene(context: Context): File = pending(context) ?: wallpaperScene(context)
@@ -59,14 +67,25 @@ object Scenes {
             .commit()
     }
 
-    /** Makes a recent pending choice the wallpaper scene; true if there was one. */
-    fun commitPending(context: Context): Boolean {
+    /**
+     * Makes a recent pending choice the scene of the screens in `which`
+     * (WallpaperManager.FLAG_SYSTEM / FLAG_LOCK; 0 = home); true if there was one.
+     */
+    fun commitPending(context: Context, which: Int): Boolean {
         val scene = pending(context) ?: return false
-        prefs(context).edit()
-            .putString(KEY_WALLPAPER, scene.path)
-            .remove(KEY_PENDING)
-            .remove(KEY_PENDING_AT)
-            .commit()
+        val home = which == 0 || which and WallpaperManager.FLAG_SYSTEM != 0
+        val lock = which and WallpaperManager.FLAG_LOCK != 0
+        prefs(context).edit().apply {
+            if (home) putString(KEY_WALLPAPER, scene.path)
+            if (lock) putString(KEY_LOCK, scene.path)
+            if (home && !lock) {
+                // Home only: keep the lock screen on what it showed before.
+                val previous = prefs(context).getString(KEY_WALLPAPER, null)
+                if (!prefs(context).contains(KEY_LOCK) && previous != null) putString(KEY_LOCK, previous)
+            }
+            remove(KEY_PENDING)
+            remove(KEY_PENDING_AT)
+        }.commit()
         return true
     }
 
@@ -94,21 +113,25 @@ object Scenes {
     const val DEFAULT_INTENSITY = 0.5f
     val INTENSITY_RANGE = 0.25f..1f
 
-    /** Per-scene choices, kept in <scene>.json next to it. */
-    data class Settings(val intensity: Float = DEFAULT_INTENSITY)
+    /** Per-scene choices, kept in <scene>.json next to it. focus null = SHARP's default. */
+    data class Settings(val intensity: Float = DEFAULT_INTENSITY, val focus: Float? = null)
 
     fun settings(context: Context, scene: File): Settings {
         val file = settingsFile(context, scene)
         if (!file.isFile) return Settings()
         return runCatching {
             val json = org.json.JSONObject(file.readText())
-            Settings(intensity = json.optDouble("intensity", DEFAULT_INTENSITY.toDouble()).toFloat()
-                .coerceIn(INTENSITY_RANGE))
+            Settings(
+                intensity = json.optDouble("intensity", DEFAULT_INTENSITY.toDouble()).toFloat().coerceIn(INTENSITY_RANGE),
+                focus = if (json.has("focus")) json.getDouble("focus").toFloat() else null,
+            )
         }.getOrDefault(Settings())
     }
 
     fun saveSettings(context: Context, scene: File, settings: Settings) {
-        settingsFile(context, scene).writeText(org.json.JSONObject().put("intensity", settings.intensity.toDouble()).toString(2))
+        val json = org.json.JSONObject().put("intensity", settings.intensity.toDouble())
+        settings.focus?.let { json.put("focus", it.toDouble()) }
+        settingsFile(context, scene).writeText(json.toString(2))
     }
 
     private fun settingsFile(context: Context, scene: File) =
@@ -119,13 +142,13 @@ object Scenes {
         File(scenesDir(context), scene.name.removeSuffix(".spscene") + ".full.spscene").takeIf { it.isFile }
 
     /**
-     * Refits `scene` from its unpruned copy for a new depth intensity (its framing and
-     * reachable eyes change, so pruning and crop must too) and saves the setting.
+     * Refits `scene` from its unpruned copy for new settings (depth intensity and focus
+     * change the framing and the reachable eyes, so pruning and crop must too) and saves them.
      */
-    fun refit(context: Context, scene: File, intensity: Float, screenWidth: Int, screenHeight: Int) {
+    fun refit(context: Context, scene: File, settings: Settings, screenWidth: Int, screenHeight: Int) {
         val full = fullOf(context, scene) ?: error("no unpruned copy of ${scene.name}")
-        ScenePrep.prepare(full, scene, screenWidth, screenHeight, intensity = intensity)
-        saveSettings(context, scene, Settings(intensity))
+        ScenePrep.prepare(full, scene, screenWidth, screenHeight, intensity = settings.intensity, focus = settings.focus)
+        saveSettings(context, scene, settings)
     }
 
     /** Deletes a scene with its unpruned copy and its photo. */
