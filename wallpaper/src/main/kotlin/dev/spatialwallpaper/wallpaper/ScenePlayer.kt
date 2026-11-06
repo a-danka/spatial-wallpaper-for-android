@@ -68,10 +68,27 @@ class ScenePlayer(private val context: Context, private val tag: String) : Senso
     private var lastDrawNs = 0L
     private var lastFrameNs = 0L
     private val gpuMs = ArrayList<Double>()
+    private var yieldLogged = false
+
+    private fun yielding() = exclusive.let { it != null && it !== this }
+
+    /** While on, other players in this process (the wallpaper engines) don't render. */
+    fun setExclusive(on: Boolean) {
+        if (on) exclusive = this else if (exclusive === this) exclusive = null
+    }
 
     private val render = RenderThread(
         scenePath = "",
-        onFrame = { renderer, frameTimeNanos ->
+        onFrame = onFrame@{ renderer, frameTimeNanos ->
+            // The app's full-screen preview is up: leave the GPU to it. (A lock-screen
+            // engine was once seen rendering behind it, and both stuttered.)
+            if (yielding()) {
+                if (!yieldLogged) Log.w(tag, "rendering paused: the app's preview is in front")
+                yieldLogged = true
+                lastFrameNs = 0L
+                return@onFrame false
+            }
+            yieldLogged = false
             val dt = if (lastFrameNs == 0L) 1f / 60f else ((frameTimeNanos - lastFrameNs) / 1e9f).coerceIn(0f, 0.1f)
             lastFrameNs = frameTimeNanos
             when (camera.step(dt)) {
@@ -288,6 +305,8 @@ class ScenePlayer(private val context: Context, private val tag: String) : Senso
     }
 
     companion object {
+        @Volatile private var exclusive: ScenePlayer? = null
+
         /** At most 30 motion frames per second (just under 1/30 s, for vsync jitter). */
         const val MIN_MOTION_FRAME_NS = 31_000_000L
         /** Render scale while moving (1 = full resolution; see motionScale). */

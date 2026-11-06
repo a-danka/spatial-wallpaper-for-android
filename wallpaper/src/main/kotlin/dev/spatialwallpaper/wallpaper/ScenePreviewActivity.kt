@@ -60,11 +60,13 @@ class ScenePreviewActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        player.setExclusive(true)
         player.setVisible(true)
     }
 
     override fun onPause() {
         player.setVisible(false)
+        player.setExclusive(false)
         super.onPause()
     }
 

@@ -110,7 +110,7 @@ object Scenes {
     }
 
     /** Fraction of SHARP's motion budget reached at full tilt (TiltCamera). */
-    const val DEFAULT_INTENSITY = 0.5f
+    const val DEFAULT_INTENSITY = 0.3f
     val INTENSITY_RANGE = 0.25f..1f
 
     /** Per-scene choices, kept in <scene>.json next to it. focus null = SHARP's default. */

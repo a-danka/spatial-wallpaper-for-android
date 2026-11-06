@@ -716,6 +716,12 @@ Kotlin, Coroutines/Flow, Hilt, Gradle version catalog. `targetSdk 36`, `compileS
       - The default Depth should drop to about 0.3.
       - A per-scene auto value, from the depth at which worst-corner holes cross a threshold, is promising. The threshold needs more photos with a chosen Depth to calibrate; at 0.1% it gives the right order but values about 0.15 too high.
       - Because a wrong f is a parallax scale, a hole-based auto-depth also partly compensates for a wrong focal length. That makes a learned focal estimator for photos without EXIF low priority.
+  - **Shipped from the spike:**
+    - The default Depth is now 0.3. Scenes with a saved Depth keep it.
+    - `loadPhoto` uses the original frame's diagonal when the EXIF size shows a crop: a different aspect ratio, fitting inside the original. A same-aspect size change is treated as a resize and keeps SHARP's rule. A centre crop that keeps the aspect, like the spike's own, cannot be told apart from a resize and stays uncorrected.
+    - **Verified on a real Google Photos crop:** a 2068×3125 crop of a Pixel 9 photo kept `PixelXDimension`/`PixelYDimension` at 3072×4080. Its focal length is now 2833 px, where the old rule gave 2078 px: about 36% more parallax, as the camera actually took it.
+    - That scene costs 31.8 ms of GPU per frame at full resolution, against 29.2 ms for an uncropped 12 MP scene: 801k fitted splats against 651k.
+    - **Found along the way:** twice, the lock-screen wallpaper engine rendered behind the app's preview, which made both stutter (p95 95–129 ms). The cause wasn't reproduced; normal unlocks and app updates hide the engine correctly. Now the preview takes the GPU for itself (`ScenePlayer.setExclusive`), and the engine logs its visibility changes, so a repeat names the trigger.
 - **Per-stage numerical tests** (depth, Gaussian params, final renders) of the device output vs golden: PSNR, LPIPS, DISTS (the metrics SHARP reports).
 - **Test set** of about 200 photos: portraits, pets, food/macro, landscapes and sky, indoor, night, thin structures (hair, fences, leaves), reflections and glass, and images without EXIF (screenshots, downloads).
 - **Side-by-side** with iPhone (iOS 26) Spatial Scenes on the same photos, via screen recordings with matched tilt, plus Pixel Cinematic. Run a blind preference study.

@@ -70,6 +70,7 @@ class SpatialWallpaperService : WallpaperService() {
         override fun onSurfaceRedrawNeeded(holder: SurfaceHolder) = player.redraw()
 
         override fun onVisibilityChanged(visible: Boolean) {
+            Log.i(TAG, "visible $visible (flags $wallpaperFlags${if (isPreview) ", preview" else ""})")
             if (visible) followChosenScene()
             player.setVisible(visible)
         }

@@ -62,6 +62,8 @@ fun loadPhoto(file: File, focalPxOverride: Float? = null): Photo {
         ExifInterface.ORIENTATION_ROTATE_270 -> 270f
         else -> 0f
     }
+    val storedW = bitmap.width  // before rotation, as EXIF's PixelX/YDimension describe it
+    val storedH = bitmap.height
     if (rotate != 0f) {
         bitmap = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, Matrix().apply { postRotate(rotate) }, false)
     }
@@ -81,13 +83,37 @@ fun loadPhoto(file: File, focalPxOverride: Float? = null): Photo {
     }
 
     var f35 = exif?.getAttributeDouble(ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, 0.0) ?: 0.0
+    var fromExif = true
     if (f35 < 1.0) {
         f35 = exif?.getAttributeDouble(ExifInterface.TAG_FOCAL_LENGTH, 0.0) ?: 0.0
-        if (f35 <= 0.0) f35 = 30.0
+        if (f35 <= 0.0) {
+            f35 = 30.0
+            fromExif = false
+        }
         if (f35 < 10.0) f35 *= 8.4
     }
-    val focal = focalPxOverride ?: (f35 * sqrt(w.toDouble() * w + h.toDouble() * h) / sqrt(36.0 * 36 + 24.0 * 24)).toFloat()
+    // The 35 mm equivalent describes the camera's full frame. A crop keeps that value, so
+    // SHARP's rule (scaled by this image's diagonal) would give too short a focal length
+    // and too little parallax (PLAN.md section 8, spike).
+    val diag = if (fromExif) cropAwareDiagonal(exif, storedW, storedH) else null
+    val focal = focalPxOverride
+        ?: (f35 * (diag ?: sqrt(w.toDouble() * w + h.toDouble() * h)) / sqrt(36.0 * 36 + 24.0 * 24)).toFloat()
     return Photo(pixels, w, h, focal)
+}
+
+/**
+ * The original frame's diagonal (px) when the EXIF size shows this image is a crop of it,
+ * else null. A crop changes the aspect ratio and fits inside the original. A same-aspect
+ * size change is taken as a resize, where scaling by this image's own diagonal is right:
+ * a centre crop that keeps the aspect cannot be told from a resize.
+ */
+internal fun cropAwareDiagonal(exif: ExifInterface?, width: Int, height: Int): Double? {
+    val ow = exif?.getAttributeInt(ExifInterface.TAG_PIXEL_X_DIMENSION, 0) ?: 0
+    val oh = exif?.getAttributeInt(ExifInterface.TAG_PIXEL_Y_DIMENSION, 0) ?: 0
+    if (ow <= 0 || oh <= 0 || width > ow || height > oh) return null
+    val aspectChange = (width.toDouble() / height) / (ow.toDouble() / oh)
+    if (kotlin.math.abs(aspectChange - 1.0) < 0.01) return null
+    return sqrt(ow.toDouble() * ow + oh.toDouble() * oh)
 }
 
 /**

@@ -907,9 +907,10 @@ private fun DepthDialog(initial: Float, onDismiss: () -> Unit, onApply: (Float) 
                 )
                 Text(
                     when {
-                        value < 0.4f -> "Subtle"
-                        value < 0.65f -> "Default"
-                        value < 0.85f -> "Strong"
+                        // Bands around the default (0.3; the slider moves in 0.05 steps).
+                        value < 0.275f -> "Subtle"
+                        value < 0.425f -> "Default"
+                        value < 0.725f -> "Strong"
                         else -> "Maximum"
                     } + " (${(value * 100).toInt()}% of the model's range)",
                     style = MaterialTheme.typography.bodySmall,
