@@ -628,7 +628,15 @@ Header: version, generator ID and license tag, intrinsics, image size, focus ran
   - **New option "Reverse left-right motion"** (flips the sideways tilt).
   - **"Reinstall model" overlapped the licence text:** a lazy-grid item stacks its children; they are now in a column.
   - **Checked by the user on the Pixel 9:** layout fixed, reverse works, directions unchanged. The wake behaviour needs longer use to judge, since the jump was rare.
-- **Still open:** Material 3 Expressive components (stable Material 3 for now).
+- **App polish (2026-11-06):**
+  - **App icon:** adaptive (`mipmap-anydpi/ic_launcher.xml`): two stacked photo layers, the front with mountains and a sun, on deep blue. A monochrome layer is included for themed icons.
+  - **First-run screen:** what the app does (on-device, about a minute per scene, nothing uploaded; depth and focus with preview; draws only while moving) and the model install with a wavy progress bar. Shown once.
+  - **Material 3 Expressive:**
+    - Material 3 is pinned to **1.5.0-beta02** (2026-10-21) over the BOM's stable 1.4.0, which has no Expressive components.
+    - Used: `MaterialExpressiveTheme` with `MotionScheme.expressive()`, `LoadingIndicator` while creating a scene, `LinearWavyProgressIndicator` for the model install, the Cookie shape for the welcome icon, a "+" icon on the "New scene" FAB.
+    - **`ButtonGroup` was dropped:** in beta02 it crashed measuring its overflow in the half-width scene cards (`ButtonGroupMeasurePolicy`: maxWidth < minWidth). The cards now have "Set" plus a ⋮ menu (Depth / Focus / Delete).
+  - **Checked by the user on the Pixel 9:** icon, first-run screen, "New scene", the card menu.
+- **Still open:** the crop step with a lock-screen clock overlay; accessibility; large screens and foldables; moving to stable Material 3 1.5 when it ships.
 
 ---
 

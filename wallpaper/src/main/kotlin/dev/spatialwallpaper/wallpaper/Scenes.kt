@@ -181,5 +181,12 @@ object Scenes {
             .commit()
     }
 
+    /** The first-run screen has been seen. */
+    fun isOnboarded(context: Context) = prefs(context).getBoolean("onboarded", false)
+
+    fun setOnboarded(context: Context) {
+        prefs(context).edit().putBoolean("onboarded", true).apply()
+    }
+
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 }

@@ -34,7 +34,26 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearWavyProgressIndicator
+import androidx.compose.material3.LoadingIndicator
+import androidx.compose.material3.MaterialExpressiveTheme
+import androidx.compose.material3.MaterialShapes
+import androidx.compose.material3.MotionScheme
+import androidx.compose.material3.toShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.colorResource
+import androidx.compose.ui.res.painterResource
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -93,6 +112,7 @@ class MainActivity : ComponentActivity() {
     private var lastMessage by mutableStateOf<String?>(null)
     private var installing by mutableStateOf<Pair<String, Float>?>(null)  // model copy status
     private var options by mutableStateOf(Scenes.Options())
+    private var onboarded by mutableStateOf(true)
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -117,9 +137,20 @@ class MainActivity : ComponentActivity() {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 0)
         }
         options = Scenes.options(this)
+        onboarded = Scenes.isOnboarded(this)
         handleShare(intent)
         setContent {
             SpatialTheme {
+                if (!onboarded) {
+                    Welcome(
+                        missing = missing,
+                        installing = installing,
+                        lastMessage = lastMessage,
+                        onInstall = ::installModel,
+                        onDone = { Scenes.setOnboarded(this); onboarded = true },
+                    )
+                    return@SpatialTheme
+                }
                 App(
                     scenes = scenes,
                     current = current,
@@ -300,10 +331,90 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 private fun SpatialTheme(content: @Composable () -> Unit) {
     val context = LocalContext.current
     val colors = if (isSystemInDarkTheme()) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-    MaterialTheme(colorScheme = colors, content = content)
+    // Material 3 Expressive: dynamic colour with the expressive (springier) motion scheme.
+    MaterialExpressiveTheme(colorScheme = colors, motionScheme = MotionScheme.expressive(), content = content)
+}
+
+/** First run: what the app does and what to expect, and the model install. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun Welcome(
+    missing: List<String>,
+    installing: Pair<String, Float>?,
+    lastMessage: String?,
+    onInstall: (Uri) -> Unit,
+    onDone: () -> Unit,
+) {
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
+        uri?.let(onInstall)
+    }
+    Scaffold { padding ->
+        Column(
+            Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .verticalScroll(rememberScrollState())
+                .padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Image(
+                painterResource(R.drawable.ic_launcher_foreground),
+                contentDescription = null,
+                modifier = Modifier
+                    .size(96.dp)
+                    .clip(MaterialShapes.Cookie9Sided.toShape())
+                    .background(colorResource(R.color.ic_launcher_background)),
+            )
+            Text("Spatial Wallpaper", style = MaterialTheme.typography.displaySmall)
+            Text(
+                "Turn a photo into a 3D scene that moves gently as you tilt your phone, as your wallpaper.",
+                style = MaterialTheme.typography.bodyLarge,
+            )
+            WelcomePoint("On this phone", "Each scene is generated on the phone in about a minute. Nothing is uploaded.")
+            WelcomePoint("Make it yours", "Pick the depth and what stays in focus; preview it before you set it.")
+            WelcomePoint("Gentle on battery", "The wallpaper only draws while it moves, and stops when the phone is still.")
+            when {
+                installing != null -> {
+                    Text(installing.first, style = MaterialTheme.typography.bodyMedium)
+                    LinearWavyProgressIndicator(progress = { installing.second }, modifier = Modifier.fillMaxWidth())
+                }
+                missing.isNotEmpty() -> Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Install the model", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "The app needs Apple's SHARP model (about 1.3 GB). Copy the model bundle folder to the " +
+                                "phone, then pick it here. You can also do this later.",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        FilledTonalButton(onClick = { folderPicker.launch(null) }) { Text("Install model") }
+                    }
+                }
+                else -> Text("Model installed.", style = MaterialTheme.typography.bodyMedium)
+            }
+            lastMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            Text(
+                "Research preview. The model is under the Apple Machine Learning Research Model License: " +
+                    "research use only.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Button(onClick = onDone, enabled = installing == null, modifier = Modifier.fillMaxWidth()) {
+                Text("Get started")
+            }
+        }
+    }
+}
+
+@Composable
+private fun WelcomePoint(title: String, body: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(title, style = MaterialTheme.typography.titleMedium)
+        Text(body, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -350,7 +461,7 @@ private fun App(
             if (canGenerate) {
                 ExtendedFloatingActionButton(
                     onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                    icon = {},
+                    icon = { Icon(painterResource(R.drawable.ic_add), contentDescription = null) },
                     text = { Text("New scene") },
                 )
             }
@@ -478,12 +589,13 @@ private fun ModelCard(onInstall: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun InstallCard(text: String, fraction: Float) {
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Installing the model", style = MaterialTheme.typography.titleMedium)
-            LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+            LinearWavyProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
             Text("$text (${(fraction * 100).toInt()}%)", style = MaterialTheme.typography.bodyMedium)
         }
     }
@@ -620,6 +732,7 @@ private fun OptionRow(title: String, body: String, checked: Boolean, onChecked: 
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun ProgressCard(title: String, text: String, onCancel: (() -> Unit)? = null) {
     Card(
@@ -627,8 +740,10 @@ private fun ProgressCard(title: String, text: String, onCancel: (() -> Unit)? = 
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                LoadingIndicator(Modifier.size(40.dp))
+                Text(title, style = MaterialTheme.typography.titleMedium)
+            }
             Text(text, style = MaterialTheme.typography.bodyMedium)
             Text(
                 "You can leave the app; progress continues in the notification.",
@@ -639,6 +754,7 @@ private fun ProgressCard(title: String, text: String, onCancel: (() -> Unit)? = 
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun SceneCard(
     scene: File,
@@ -686,13 +802,33 @@ private fun SceneCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                FilledTonalButton(onClick = onSet, enabled = !busy) { Text("Set") }
-                TextButton(onClick = onDepth, enabled = intensity != null && !busy) { Text("Depth") }
-            }
-            Row {
-                TextButton(onClick = onFocus, enabled = intensity != null && !busy) { Text("Focus") }
-                TextButton(onClick = onDelete, enabled = !isHome && !isLock && !busy) { Text("Delete") }
+            // "Set" plus a menu for the rest. (Material 3 1.5.0-beta02's ButtonGroup crashed
+            // measuring its overflow in these half-width cards: maxWidth < minWidth.)
+            var menu by remember { mutableStateOf(false) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                FilledTonalButton(onClick = onSet, enabled = !busy, modifier = Modifier.weight(1f)) { Text("Set") }
+                Box {
+                    IconButton(onClick = { menu = true }, enabled = !busy) {
+                        Icon(painterResource(R.drawable.ic_more_vert), contentDescription = "More")
+                    }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(
+                            text = { Text("Depth") },
+                            onClick = { menu = false; onDepth() },
+                            enabled = intensity != null,
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Focus") },
+                            onClick = { menu = false; onFocus() },
+                            enabled = intensity != null,
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Delete") },
+                            onClick = { menu = false; onDelete() },
+                            enabled = !isHome && !isLock,
+                        )
+                    }
+                }
             }
         }
     }

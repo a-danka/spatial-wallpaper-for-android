@@ -6,6 +6,9 @@ litert = "2.3.2"
 ndk = "29.0.14206865"
 cmake = "3.31.6"
 composeBom = "2026.09.00"
+# Material 3 Expressive (LoadingIndicator, ButtonGroup, expressive motion) is only in
+# 1.5; the BOM's stable 1.4.0 lacks it. Pinned beta (2026-10-21) over the BOM.
+material3 = "1.5.0-beta02"
 activityCompose = "1.13.0"
 mlkitSubject = "16.0.0-beta1"
 
@@ -13,7 +16,7 @@ mlkitSubject = "16.0.0-beta1"
 litert = { module = "com.google.ai.edge.litert:litert", version.ref = "litert" }
 litert-gpu = { module = "com.google.ai.edge.litert:litert-gpu", version.ref = "litert" }
 compose-bom = { module = "androidx.compose:compose-bom", version.ref = "composeBom" }
-compose-material3 = { module = "androidx.compose.material3:material3" }
+compose-material3 = { module = "androidx.compose.material3:material3", version.ref = "material3" }
 compose-ui = { module = "androidx.compose.ui:ui" }
 compose-foundation = { module = "androidx.compose.foundation:foundation" }
 activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activityCompose" }

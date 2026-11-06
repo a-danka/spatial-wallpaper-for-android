@@ -12,6 +12,7 @@
 
     <!-- largeHeap: generation holds up to ~300 MB of tensors in Java arrays. -->
     <application
+        android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:largeHeap="true">
 
