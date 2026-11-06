@@ -610,6 +610,14 @@ Header: version, generator ID and license tag, intrinsics, image size, focus ran
   - **Checked by the user on the Pixel 9:** the preview moves like the wallpaper; subject focus works from the dialog and on a new scene (subject covering 13% of a photo).
   - The very first use failed: ML Kit reported it was still waiting for the module download, after `installModules` had returned. It now retries for up to 30 s. That path is untested, because the model is already on this phone.
   - Not attempted: filling the photo's edges instead of overscan-cropping them (needs inpainting beyond the border); merging tiny splats (renderer research; to evaluate with the regression test).
+- **Fixes from the user's daily testing (2026-11-06):**
+  - **The lock screen view sometimes jumped from one end to the other on wake.**
+    - Cause: tilt came from `getOrientation` Euler angles. Near upright (pitch → ±90°), roll is ill-defined and flips by up to 180°, and a phone picked up from the desk passes through that range.
+    - Fix: tilt is now the rotation from a reference attitude to the phone, about the phone's own axes, from quaternions (`getQuaternionFromVector`, rel = conj(ref)·now), so there is no gimbal lock and no wrap-around. The reference follows by normalised lerp with the same 3 s time constant. The directions match the old mapping where it worked (lying flat: roll = ω_y, pitch = −ω_x).
+    - On wake the view continues from its pre-sleep position and eases to the centre with the re-centring, instead of sliding over.
+  - **New option "Reverse left-right motion"** (flips the sideways tilt).
+  - **"Reinstall model" overlapped the licence text:** a lazy-grid item stacks its children; they are now in a column.
+  - **Checked by the user on the Pixel 9:** layout fixed, reverse works, directions unchanged. The wake behaviour needs longer use to judge, since the jump was rare.
 - **Still open:** Material 3 Expressive components (stable Material 3 for now).
 
 ---

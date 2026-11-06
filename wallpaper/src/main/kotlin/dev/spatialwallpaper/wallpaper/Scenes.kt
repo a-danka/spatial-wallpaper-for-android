@@ -164,17 +164,20 @@ object Scenes {
         val batterySaver: Boolean = false,
         /** A larger wake threshold, so hand tremor alone doesn't start rendering. */
         val steadyHands: Boolean = false,
+        /** Left-right motion flipped (some prefer the scene to move with the tilt). */
+        val reverseX: Boolean = false,
     )
 
     fun options(context: Context): Options {
         val p = prefs(context)
-        return Options(p.getBoolean("battery_saver", false), p.getBoolean("steady_hands", false))
+        return Options(p.getBoolean("battery_saver", false), p.getBoolean("steady_hands", false), p.getBoolean("reverse_x", false))
     }
 
     fun setOptions(context: Context, options: Options) {
         prefs(context).edit()
             .putBoolean("battery_saver", options.batterySaver)
             .putBoolean("steady_hands", options.steadyHands)
+            .putBoolean("reverse_x", options.reverseX)
             .commit()
     }
 

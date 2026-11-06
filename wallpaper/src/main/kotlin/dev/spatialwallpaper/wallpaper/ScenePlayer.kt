@@ -171,6 +171,7 @@ class ScenePlayer(private val context: Context, private val tag: String) : Senso
         val options = Scenes.options(context)
         motionScale = if (options.batterySaver) detailScale else MOTION_SCALE
         camera.wakePx = if (options.steadyHands) STEADY_WAKE_PX else TiltCamera.WAKE_PX
+        camera.reverseX = options.reverseX
     }
 
     /** Overscan, render scale and the camera's pixels-per-metre for this surface size. */

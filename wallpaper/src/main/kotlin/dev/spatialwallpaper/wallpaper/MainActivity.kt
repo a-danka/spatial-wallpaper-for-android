@@ -405,15 +405,17 @@ private fun App(
             }
             item(span = { GridItemSpan(2) }) { OptionsCard(options, onOptions) }
             item(span = { GridItemSpan(2) }) {
-                Text(
-                    "Model: Apple SHARP, under the Apple Machine Learning Research Model License (research use only). " +
-                        "Scenes are generated on this phone; nothing is uploaded.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 8.dp),
-                )
-                if (missing.isEmpty() && !busy) {
-                    TextButton(onClick = { folderPicker.launch(null) }) { Text("Reinstall model") }
+                // A grid item stacks its children like a Box: lay them out in a column.
+                Column(Modifier.padding(top = 8.dp)) {
+                    Text(
+                        "Model: Apple SHARP, under the Apple Machine Learning Research Model License (research use only). " +
+                            "Scenes are generated on this phone; nothing is uploaded.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (missing.isEmpty() && !busy) {
+                        TextButton(onClick = { folderPicker.launch(null) }) { Text("Reinstall model") }
+                    }
                 }
             }
         }
@@ -593,6 +595,11 @@ private fun OptionsCard(options: Scenes.Options, onChange: (Scenes.Options) -> U
                 "The scene only moves once you tilt the phone a little more.",
                 options.steadyHands,
             ) { onChange(options.copy(steadyHands = it)) }
+            OptionRow(
+                "Reverse left-right motion",
+                "Flip which way the scene moves when you tilt the phone sideways.",
+                options.reverseX,
+            ) { onChange(options.copy(reverseX = it)) }
             Text(
                 "Changes apply the next time the wallpaper is shown.",
                 style = MaterialTheme.typography.bodySmall,

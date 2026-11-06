@@ -9,8 +9,10 @@ import android.util.Log
 import android.view.SurfaceHolder
 import java.io.File
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.exp
 import kotlin.math.hypot
+import kotlin.math.sqrt
 
 /**
  * Spatial wallpaper (PLAN.md §5): draws the scene chosen in [MainActivity] (see
@@ -162,10 +164,20 @@ class TiltCamera(
     /** Spring angular frequency (1/s). */
     private val stiffness: Float = 12f,
 ) {
-    private val matrix = FloatArray(9)
-    private val angles = FloatArray(3)
-    private var refPitch = Float.NaN
-    private var refRoll = 0f
+    // Attitudes as unit quaternions (w, x, y, z), device -> world. The reference follows
+    // the phone slowly; tilt is the rotation from it to the phone about the phone's own
+    // axes. Euler angles (getOrientation) were used before: near upright their roll is
+    // ill-defined and flipped by up to 180 degrees, so the eye jumped end to end.
+    private val now = FloatArray(4)
+    private val ref = FloatArray(4)
+    private var hasRef = false
+    // On wake the view continues from where it was (in tilt units) and eases back to the
+    // centre as the reference would, instead of jumping (see recentre).
+    private var holdX = 0f
+    private var holdY = 0f
+    private var holdPending = false
+    /** Flip left-right motion (user option). */
+    var reverseX = false
     private var tiltX = 0f
     private var tiltY = 0f
     private var lastSensorNs = 0L
@@ -219,8 +231,13 @@ class TiltCamera(
         sharpShown = false
     }
 
+    /**
+     * Restarts the reference at the phone's current attitude (on wake). The view keeps
+     * where it was and eases back to the centre, rather than jumping.
+     */
     fun recentre() {
-        refPitch = Float.NaN
+        hasRef = false
+        holdPending = true
     }
 
     /** Launcher page position, -1 (first) to 1 (last); returns true if frames are needed. */
@@ -237,24 +254,54 @@ class TiltCamera(
 
     /** Returns true if the target moved far enough on screen to need frames. */
     fun onRotationVector(values: FloatArray): Boolean {
-        SensorManager.getRotationMatrixFromVector(matrix, values)
-        SensorManager.getOrientation(matrix, angles)
-        val pitch = angles[1]
-        val roll = angles[2]
-        val now = System.nanoTime()
-        if (refPitch.isNaN()) {
-            refPitch = pitch
-            refRoll = roll
+        SensorManager.getQuaternionFromVector(now, values)
+        val t = System.nanoTime()
+        val dt = if (lastSensorNs == 0L) 0f else ((t - lastSensorNs) / 1e9f).coerceIn(0f, 0.2f)
+        lastSensorNs = t
+        val k = 1f - exp(-dt / recentreSeconds)
+        if (!hasRef) {
+            now.copyInto(ref)
+            hasRef = true
+            if (holdPending) {
+                // Keep the current view: express the eye's offset in tilt units.
+                holdPending = false
+                val scale = intensity * maxLateral
+                holdX = if (scale > 0f) ((eyeX / maxLateral.coerceAtLeast(1e-6f) - page * pageAmount) / intensity) else 0f
+                holdY = if (scale > 0f) eyeY / scale else 0f
+            }
         } else {
-            val dt = ((now - lastSensorNs) / 1e9f).coerceIn(0f, 0.2f)
-            val k = 1f - exp(-dt / recentreSeconds)
-            refPitch += (pitch - refPitch) * k
-            refRoll += (roll - refRoll) * k
+            // The reference drifts towards the phone (normalised lerp, same hemisphere).
+            val sign = if (dot(ref, now) < 0f) -1f else 1f
+            for (i in 0 until 4) ref[i] += (sign * now[i] - ref[i]) * k
+            normalise(ref)
         }
-        lastSensorNs = now
-        tiltX = ((roll - refRoll) / fullTilt).coerceIn(-1f, 1f)
-        tiltY = ((pitch - refPitch) / fullTilt).coerceIn(-1f, 1f)
+        holdX *= 1f - k
+        holdY *= 1f - k
+        // rel = conj(ref) * now: the rotation from the reference to the phone, in the
+        // phone's frame; for the small tilts used here, its vector part times 2 is the
+        // rotation vector (x: about the screen's horizontal axis, y: its vertical axis).
+        val rw = ref[0]; val rx = -ref[1]; val ry = -ref[2]; val rz = -ref[3]
+        val nw = now[0]; val nx = now[1]; val ny = now[2]; val nz = now[3]
+        var w = rw * nw - rx * nx - ry * ny - rz * nz
+        var x = rw * nx + rx * nw + ry * nz - rz * ny
+        var y = rw * ny - rx * nz + ry * nw + rz * nx
+        if (w < 0f) { w = -w; x = -x; y = -y }
+        val half = 2f * atan2(sqrt(x * x + y * y), w) / sqrt(x * x + y * y).coerceAtLeast(1e-9f)
+        val omegaX = x * half  // rotation about the screen's horizontal axis (rad)
+        val omegaY = y * half  // rotation about the screen's vertical axis (rad)
+        // Same directions as the Euler version had where it worked (flat: roll = wy,
+        // pitch = -wx).
+        val raw = omegaY / fullTilt * (if (reverseX) -1f else 1f)
+        tiltX = (raw + holdX).coerceIn(-1f, 1f)
+        tiltY = (-omegaX / fullTilt + holdY).coerceIn(-1f, 1f)
         return targetMoved()
+    }
+
+    private fun dot(a: FloatArray, b: FloatArray) = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]
+
+    private fun normalise(q: FloatArray) {
+        val n = sqrt(dot(q, q)).coerceAtLeast(1e-9f)
+        for (i in 0 until 4) q[i] /= n
     }
 
     private fun targetX() = (tiltX * intensity + page * pageAmount) * maxLateral
