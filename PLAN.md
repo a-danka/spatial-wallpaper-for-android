@@ -643,7 +643,22 @@ Header: version, generator ID and license tag, intrinsics, image size, focus ran
   - The wallpaper's colour thumbnail uses the framed crop.
   - **Editor:** "Frame" in the card menu. The photo is shown with everything outside the screen's window dimmed. The window can be dragged within the slack. A mock lock-screen clock (time and date, upper fifth) shows whether the subject would sit behind the clock. Apply refits; "Centre" resets.
   - **Checked by the user on the Pixel 9:** the wallpaper shows the chosen part, with no edges while tilting.
-- **Still open:** accessibility; large screens and foldables; moving to stable Material 3 1.5 when it ships.
+- **Accessibility (2026-11-06):**
+  - Scene thumbnails are labelled "Scene from <date>, home / lock screen wallpaper", and the card's click action is "Preview".
+  - Option rows are single toggles (`toggleable`, role Switch): one touch target, with the title, explanation and state read together.
+  - Generation progress is a polite live region, so TalkBack announces the steps.
+  - The Frame editor has accessibility actions ("Move frame left / right / up / down", a fifth of the slack each), since dragging isn't usable with TalkBack.
+  - The tilt preview has a description.
+  - Checked on the Pixel 9 through the accessibility tree; not tried with TalkBack itself.
+- **Large screens and foldables (2026-11-06):**
+  - The library grid is adaptive (min 160 dp per card): two columns on the phone, more on tablets and unfolded foldables.
+  - **Per-screen-shape fits:** each fit records the screen size it was made for (`Settings.fitW/fitH`).
+    - On a surface whose aspect differs by more than 2% (an unfolded foldable, a tablet, another display size), `ScenePlayer` shows `<scene>.v<w>x<h>.spscene`. If that doesn't exist, it fits it from the unpruned copy in the background (about 6 s, the existing fit shown meanwhile) and switches.
+    - A refit for new settings deletes the variants.
+    - The framing is clamped to each shape's slack (`ScenePrep`, `ScenePlayer`).
+    - Settings and the unpruned copy are found by base name, so variants share them.
+  - **Not tested on a device:** the user declined a temporary `wm size` change, and no foldable or tablet is at hand. Checked: same-shape behaviour is unchanged on the Pixel 9. Scenes fitted before this change have no recorded size and don't get variants until refitted.
+- **Still open:** testing the variant path (`adb shell wm size 1080x1600`, or a foldable); moving to stable Material 3 1.5 when it ships.
 
 ---
 

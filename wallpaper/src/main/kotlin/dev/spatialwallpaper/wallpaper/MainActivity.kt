@@ -24,7 +24,16 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -540,7 +549,8 @@ private fun App(
         },
     ) { padding ->
         LazyVerticalGrid(
-            columns = GridCells.Fixed(2),
+            // Two columns on a phone, more on tablets and unfolded foldables.
+            columns = GridCells.Adaptive(minSize = 160.dp),
             contentPadding = PaddingValues(
                 start = 16.dp, end = 16.dp,
                 top = padding.calculateTopPadding() + 8.dp,
@@ -739,6 +749,26 @@ private fun FrameDialog(spec: FrameSpec, onDismiss: () -> Unit, onApply: (Float,
                         Canvas(
                             Modifier
                                 .fillMaxSize()
+                                .semantics {
+                                    contentDescription = "Frame over the photo"
+                                    val stepX = spec.slackX / 5f
+                                    val stepY = spec.slackY / 5f
+                                    fun move(dx: Float, dy: Float): Boolean {
+                                        offset = (offset.first + dx).coerceIn(-spec.slackX, spec.slackX) to
+                                            (offset.second + dy).coerceIn(-spec.slackY, spec.slackY)
+                                        return true
+                                    }
+                                    customActions = buildList {
+                                        if (spec.slackX > 0f) {
+                                            add(CustomAccessibilityAction("Move frame left") { move(-stepX, 0f) })
+                                            add(CustomAccessibilityAction("Move frame right") { move(stepX, 0f) })
+                                        }
+                                        if (spec.slackY > 0f) {
+                                            add(CustomAccessibilityAction("Move frame up") { move(0f, -stepY) })
+                                            add(CustomAccessibilityAction("Move frame down") { move(0f, stepY) })
+                                        }
+                                    }
+                                }
                                 .pointerInput(spec) {
                                     detectDragGestures { change, drag ->
                                         change.consume()
@@ -926,12 +956,19 @@ private fun OptionsCard(options: Scenes.Options, onChange: (Scenes.Options) -> U
 
 @Composable
 private fun OptionRow(title: String, body: String, checked: Boolean, onChecked: (Boolean) -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    // The whole row is one switch (TalkBack reads title, explanation and state together,
+    // and the touch target is the row).
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onChecked),
+    ) {
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyLarge)
             Text(body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Switch(checked = checked, onCheckedChange = onChecked)
+        Switch(checked = checked, onCheckedChange = null)
     }
 }
 
@@ -947,7 +984,11 @@ private fun ProgressCard(title: String, text: String, onCancel: (() -> Unit)? = 
                 LoadingIndicator(Modifier.size(40.dp))
                 Text(title, style = MaterialTheme.typography.titleMedium)
             }
-            Text(text, style = MaterialTheme.typography.bodyMedium)
+            Text(
+                text,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
             Text(
                 "You can leave the app; progress continues in the notification.",
                 style = MaterialTheme.typography.bodySmall,
@@ -976,10 +1017,27 @@ private fun SceneCard(
     val thumbnail by produceState<ImageBitmap?>(null, scene) {
         value = withContext(Dispatchers.IO) { loadThumbnail(context, scene) }
     }
-    Card(onClick = onPreview, modifier = Modifier.fillMaxWidth()) {
+    val date = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(scene.lastModified()))
+    val role = when {
+        isHome && isLock -> ", home and lock screen wallpaper"
+        isHome -> ", home screen wallpaper"
+        isLock -> ", lock screen wallpaper"
+        else -> ""
+    }
+    Card(
+        onClick = onPreview,
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics { onClick(label = "Preview") { onPreview(); true } },
+    ) {
         Box(Modifier.fillMaxWidth().aspectRatio(0.75f)) {
             thumbnail?.let {
-                Image(it, contentDescription = "Scene photo", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                Image(
+                    it,
+                    contentDescription = "Scene from $date$role",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
             }
             if (isHome || isLock) {
                 Surface(
@@ -1001,7 +1059,7 @@ private fun SceneCard(
         }
         Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
             Text(
-                DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(scene.lastModified())),
+                date,
                 style = MaterialTheme.typography.bodySmall,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

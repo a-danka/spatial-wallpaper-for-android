@@ -104,7 +104,7 @@ class SceneGenerationService : Service() {
                 if (cancelRequested) throw java.util.concurrent.CancellationException("generation cancelled")
                 status("Finding the subject")
                 val focus = SubjectFocus.focusOf(this, photo, full)
-                if (focus != null) Scenes.saveSettings(this, scene, Scenes.Settings(focus = focus))
+                Scenes.saveSettings(this, scene, Scenes.Settings(focus = focus, fitW = screenW, fitH = screenH))
                 status("Fitting the scene to this screen")
                 val fit = ScenePrep.prepare(full, scene, screenW, screenH, focus = focus)
                 result.put("subject_focus", focus?.toDouble() ?: org.json.JSONObject.NULL)

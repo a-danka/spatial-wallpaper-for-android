@@ -5,6 +5,8 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
@@ -27,17 +29,25 @@ class ScenePlayer(private val context: Context, private val tag: String) : Senso
     private val sensors = context.getSystemService(SensorManager::class.java)
     private val rotation = sensors.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
 
+    // The scene chosen (base) and the file shown: the base, or its fit for this screen's
+    // shape (Scenes.variantFile) on an unfolded foldable, a tablet or another display size.
+    private var baseFile: File? = null
+    private var baseStamp = 0L  // its mtime: a refit rewrites the file in place
     var sceneFile: File? = null
         private set
-    private var sceneStamp = 0L  // its mtime: a refit rewrites the file in place
+    private var lastSurface: Surface? = null
+    @Volatile private var fitting: File? = null  // variant being fitted in the background
+    private val main = Handler(Looper.getMainLooper())
     var geometry: SceneGeometry? = null
         private set
     private var edges: EdgeDepths? = null
     private var surfaceWidth = 0
     private var surfaceHeight = 0
     @Volatile private var zoom = 1f
-    @Volatile private var frameX = 0f  // framing offset (source px), per scene
-    @Volatile private var frameY = 0f
+    private var frameX = 0f  // framing offset (source px), per scene
+    private var frameY = 0f
+    @Volatile private var drawFrameX = 0f  // ... clamped to this screen's slack
+    @Volatile private var drawFrameY = 0f
     // Render scale while the eye moves; the frame where it settles renders at 1.0.
     // Full resolution in motion too unless the battery saver is on: at the detail-based
     // scale (0.41 on a 12 MP photo) the user saw distracting artefacts while tilting.
@@ -69,7 +79,7 @@ class ScenePlayer(private val context: Context, private val tag: String) : Senso
                     // Motion frames at most 30 per second, whatever the display rate.
                     if (frameTimeNanos - lastDrawNs >= MIN_MOTION_FRAME_NS) {
                         renderer.setRenderScale(motionScale)
-                        renderer.setFrameOffset(frameX, frameY)
+                        renderer.setFrameOffset(drawFrameX, drawFrameY)
                         renderer.draw(camera.eyeX, camera.eyeY, camera.eyeZ, zoom)
                         camera.markDrawn(sharp = false)
                         lastDrawNs = frameTimeNanos
@@ -81,7 +91,7 @@ class ScenePlayer(private val context: Context, private val tag: String) : Senso
                 FrameAction.SKIP -> true
                 FrameAction.FINAL -> {
                     renderer.setRenderScale(1f)
-                    renderer.setFrameOffset(frameX, frameY)
+                    renderer.setFrameOffset(drawFrameX, drawFrameY)
                     renderer.draw(camera.eyeX, camera.eyeY, camera.eyeZ, zoom)
                     camera.markDrawn(sharp = true)
                     finalFrames++
@@ -97,13 +107,21 @@ class ScenePlayer(private val context: Context, private val tag: String) : Senso
         onError = { Log.e(tag, "render failed", it) },
     )
 
-    /** True if `file` is not what is loaded, or was rewritten since (a refit). */
-    fun isStale(file: File) = file != sceneFile || file.lastModified() != sceneStamp
+    /** True if `file` is not the chosen scene, or was rewritten since (a refit). */
+    fun isStale(file: File) = file != baseFile || file.lastModified() != baseStamp
+
+    /** Chooses scene `file`; renders it (or its fit for this screen's shape) on `surface` if valid. */
+    fun setScene(file: File, surface: Surface?) {
+        baseFile = file
+        baseStamp = file.lastModified()
+        if (surface != null) lastSurface = surface
+        display(file, surface)
+        if (surfaceWidth > 0) checkShape(surfaceWidth, surfaceHeight)
+    }
 
     /** Loads `file` (header, border depths, per-scene settings); renders it on `surface` if valid. */
-    fun setScene(file: File, surface: Surface?) {
+    private fun display(file: File, surface: Surface?) {
         sceneFile = file
-        sceneStamp = file.lastModified()
         geometry = null
         edges = null
         val settings = Scenes.settings(context, file)
@@ -124,6 +142,7 @@ class ScenePlayer(private val context: Context, private val tag: String) : Senso
     }
 
     fun surfaceCreated(surface: Surface) {
+        lastSurface = surface
         render.surfaceCreated(surface)
         camera.invalidate()
         render.requestFrames()
@@ -132,10 +151,46 @@ class ScenePlayer(private val context: Context, private val tag: String) : Senso
     fun surfaceChanged(surface: Surface, width: Int, height: Int) {
         surfaceWidth = width
         surfaceHeight = height
+        lastSurface = surface
         render.surfaceChanged(surface)
         updateFraming(width, height)
         camera.invalidate()
         render.requestFrames()
+        checkShape(width, height)
+    }
+
+    /**
+     * Each fit is pruned and cropped for one screen shape. On another one (more than 2%
+     * off in aspect) show the fit for this shape, or make it from the unpruned copy in
+     * the background (about 6 s) and switch to it; meanwhile the existing fit is shown.
+     */
+    private fun checkShape(width: Int, height: Int) {
+        val base = baseFile ?: return
+        val settings = Scenes.settings(context, base)
+        val sameShape = settings.fitW <= 0 ||
+            kotlin.math.abs((width.toFloat() / height) / (settings.fitW.toFloat() / settings.fitH) - 1f) < 0.02f
+        val want = if (sameShape) base else Scenes.variantFile(context, base, width, height)
+        if (want == base || (want.isFile && want.lastModified() >= base.lastModified())) {
+            if (want != sceneFile) display(want, lastSurface)
+            return
+        }
+        if (fitting == want) return
+        val full = Scenes.fullOf(context, base) ?: return
+        fitting = want
+        Log.i(tag, "screen ${width}x$height differs from the fit (${settings.fitW}x${settings.fitH}): fitting ${want.name}")
+        Thread({
+            val ok = runCatching {
+                ScenePrep.prepare(
+                    full, want, width, height,
+                    intensity = settings.intensity, focus = settings.focus,
+                    offsetX = settings.frameX, offsetY = settings.frameY,
+                )
+            }.onFailure { Log.e(tag, "variant fit failed", it) }.isSuccess
+            main.post {
+                fitting = null
+                if (ok && baseFile == base && surfaceWidth == width && surfaceHeight == height) display(want, lastSurface)
+            }
+        }, "variant-fit").start()
     }
 
     fun redraw() {
@@ -185,15 +240,18 @@ class ScenePlayer(private val context: Context, private val tag: String) : Senso
     private fun updateFraming(width: Int, height: Int) {
         val scene = geometry ?: return
         val file = sceneFile ?: return
-        val z = overscanZoom(
-            scene, edges ?: return, width, height,
-            maxEyeX = camera.maxEyeXFraction * scene.maxLateral,
-            maxEyeY = camera.maxEyeYFraction * scene.maxLateral,
-            maxDollyBack = camera.maxDollyFraction * scene.maxMedial,
-            offsetX = frameX,
-            offsetY = frameY,
-        )
+        val sceneEdges = edges ?: return
+        val eyeX = camera.maxEyeXFraction * scene.maxLateral
+        val eyeY = camera.maxEyeYFraction * scene.maxLateral
+        val dolly = camera.maxDollyFraction * scene.maxMedial
+        // This screen's shape may have less slack than the one the framing was chosen on.
+        val (slackX, slackY) = frameSlack(scene, sceneEdges, width, height, eyeX, eyeY, dolly)
+        val clampedX = frameX.coerceIn(-slackX, slackX)
+        val clampedY = frameY.coerceIn(-slackY, slackY)
+        val z = overscanZoom(scene, sceneEdges, width, height, eyeX, eyeY, dolly, clampedX, clampedY)
         zoom = z
+        drawFrameX = clampedX
+        drawFrameY = clampedY
         detailScale = renderScaleFor(scene, width, height, z)  // what pruning evaluates at
         applyOptions()
         // Screen px per metre of eye motion: sideways f * parallax of the nearest or

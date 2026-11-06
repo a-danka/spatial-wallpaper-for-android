@@ -99,8 +99,8 @@ object Scenes {
     /** Generated scenes, newest first (the fitted ones; not the .full copies). */
     fun library(context: Context): List<File> =
         scenesDir(context).listFiles { f ->
-            f.name.startsWith(GENERATED_PREFIX) && f.name.endsWith(".spscene") && !f.name.contains(".full") &&
-                !f.name.contains(".fit")
+            // Only the fitted scene itself: one dot (not .full, .fit or .v<w>x<h> companions).
+            f.name.startsWith(GENERATED_PREFIX) && f.name.endsWith(".spscene") && f.name.count { it == '.' } == 1
         }.orEmpty().sortedByDescending { it.lastModified() }
 
     /** The photo a scene was generated from. */
@@ -120,6 +120,9 @@ object Scenes {
         /** Framing: the view's centre offset from the photo's centre (source px). */
         val frameX: Float = 0f,
         val frameY: Float = 0f,
+        /** Screen size (px, portrait) the scene file was fitted for; 0 = unknown (older scenes). */
+        val fitW: Int = 0,
+        val fitH: Int = 0,
     )
 
     fun settings(context: Context, scene: File): Settings {
@@ -132,6 +135,8 @@ object Scenes {
                 focus = if (json.has("focus")) json.getDouble("focus").toFloat() else null,
                 frameX = json.optDouble("frame_x", 0.0).toFloat(),
                 frameY = json.optDouble("frame_y", 0.0).toFloat(),
+                fitW = json.optInt("fit_w", 0),
+                fitH = json.optInt("fit_h", 0),
             )
         }.getOrDefault(Settings())
     }
@@ -140,15 +145,26 @@ object Scenes {
         val json = org.json.JSONObject().put("intensity", settings.intensity.toDouble())
         settings.focus?.let { json.put("focus", it.toDouble()) }
         json.put("frame_x", settings.frameX.toDouble()).put("frame_y", settings.frameY.toDouble())
+        json.put("fit_w", settings.fitW).put("fit_h", settings.fitH)
         settingsFile(context, scene).writeText(json.toString(2))
     }
 
-    private fun settingsFile(context: Context, scene: File) =
-        File(scenesDir(context), scene.name.removeSuffix(".spscene") + ".json")
+    /** "photo-123" for photo-123.spscene and all its companions (.full, .v<w>x<h>, .json). */
+    fun baseName(scene: File): String = scene.name.substringBefore('.')
+
+    private fun settingsFile(context: Context, scene: File) = File(scenesDir(context), baseName(scene) + ".json")
 
     /** The unpruned scene a fitted one was cut from (needed to refit it). */
     fun fullOf(context: Context, scene: File): File? =
-        File(scenesDir(context), scene.name.removeSuffix(".spscene") + ".full.spscene").takeIf { it.isFile }
+        File(scenesDir(context), baseName(scene) + ".full.spscene").takeIf { it.isFile }
+
+    /**
+     * The scene fitted for another screen shape (an unfolded foldable, a tablet, another
+     * display size): pruning and crop depend on the screen, so each shape gets its own
+     * fit, made from the unpruned copy when the wallpaper first meets that shape.
+     */
+    fun variantFile(context: Context, scene: File, width: Int, height: Int): File =
+        File(scenesDir(context), "${baseName(scene)}.v${width}x$height.spscene")
 
     /**
      * Refits `scene` from its unpruned copy for new settings (depth intensity and focus
@@ -160,7 +176,9 @@ object Scenes {
             full, scene, screenWidth, screenHeight,
             intensity = settings.intensity, focus = settings.focus, offsetX = settings.frameX, offsetY = settings.frameY,
         )
-        saveSettings(context, scene, settings)
+        saveSettings(context, scene, settings.copy(fitW = screenWidth, fitH = screenHeight))
+        // Fits for other screen shapes used the old settings: drop them (refitted on demand).
+        scenesDir(context).listFiles { f -> f.name.startsWith(baseName(scene) + ".v") }?.forEach { it.delete() }
     }
 
     /** Deletes a scene with its unpruned copy and its photo. */

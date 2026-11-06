@@ -27,7 +27,9 @@ class ScenePreviewActivity : Activity() {
         player = ScenePlayer(this, "SpatialPreview")
         player.setScene(scene, null)
 
-        val view = SurfaceView(this)
+        val view = SurfaceView(this).apply {
+            contentDescription = "Preview of the spatial scene; it moves as you tilt the phone"
+        }
         view.holder.addCallback(object : SurfaceHolder.Callback {
             override fun surfaceCreated(holder: SurfaceHolder) = player.surfaceCreated(holder.surface)
             override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) =

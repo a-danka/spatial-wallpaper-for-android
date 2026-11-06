@@ -42,7 +42,11 @@ object ScenePrep {
         val eyeX = camera.maxEyeXFraction * scene.maxLateral
         val eyeY = camera.maxEyeYFraction * scene.maxLateral
         val dolly = camera.maxDollyFraction * scene.maxMedial
-        val zoom = overscanZoom(scene, edges, screenWidth, screenHeight, eyeX, eyeY, dolly, offsetX, offsetY)
+        // Another screen shape has other slack: keep the framing within it.
+        val (slackX, slackY) = frameSlack(scene, edges, screenWidth, screenHeight, eyeX, eyeY, dolly)
+        val ox = offsetX.coerceIn(-slackX, slackX)
+        val oy = offsetY.coerceIn(-slackY, slackY)
+        val zoom = overscanZoom(scene, edges, screenWidth, screenHeight, eyeX, eyeY, dolly, ox, oy)
         val scale = evalScale ?: renderScaleFor(scene, screenWidth, screenHeight, zoom)
         // As SplatRenderer sizes its offscreen target.
         val width = maxOf(1, (screenWidth * scale + 0.5f).toInt())
@@ -61,8 +65,8 @@ object ScenePrep {
             edges = floatArrayOf(edges.xNear, edges.yNear, maxOf(edges.xFar, edges.yFar)),
             threshold = threshold,
             focus = focus,
-            offsetX = offsetX,
-            offsetY = offsetY,
+            offsetX = ox,
+            offsetY = oy,
         )
         Log.i(TAG, "${full.name}: ${result.kept}/${result.total} splats kept at ${width}x$height, " +
             "zoom %.3f, %d eyes, %.1f s".format(zoom, eyes.size, result.seconds))
