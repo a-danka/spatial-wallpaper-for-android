@@ -33,6 +33,8 @@ class SharpGenerator(
     private val dumpDir: File? = null,
     /** Polled between steps, patches and tail windows; true stops with a CancellationException. */
     private val cancelled: () -> Boolean = { false },
+    /** Patch layout: SHARP's overlapping 35 patches, or the faster 21 (own decoder stage). */
+    private val layout: PatchLayout = PatchLayout.OVERLAP,
 ) {
     private val env = Environment.create()
     private val timings = JSONObject()
@@ -46,14 +48,14 @@ class SharpGenerator(
         // ViT encoders: 35 patches, then the low-resolution view.
         // Held in an array so generateWith can drop it once the patches are cut.
         val pyramid = arrayOf<Pyramid?>(step("patching") { Pyramid(image01) })
-        val patchEnc = FloatArray(Sharp.PATCHES * Sharp.TOKENS)
-        val patchLat0 = FloatArray(Sharp.PATCHES_FULL * Sharp.TOKENS)
-        val patchLat1 = FloatArray(Sharp.PATCHES_FULL * Sharp.TOKENS)
+        val patchEnc = FloatArray(layout.patches * Sharp.TOKENS)
+        val patchLat0 = FloatArray(layout.full * Sharp.TOKENS)
+        val patchLat1 = FloatArray(layout.full * Sharp.TOKENS)
         val patchVit = Stage("patch_vit")
         // The 35 patch runs keep the GPU busy for ~19 s while the CPU mostly waits: load
         // every later stage meanwhile (after patch_vit, so two ViT loads never overlap).
         val prefetch = Prefetch(listOf(
-            "image_vit" to true, "depth_decoder" to true, "depth_tail" to true,
+            "image_vit" to true, layout.decoderStage to true, "depth_tail" to true,
             "gaussian_decoder" to true, "compose" to false,
         ))
         try {
@@ -79,14 +81,14 @@ class SharpGenerator(
         patchVit.use { vit ->
             val patch = FloatArray(3 * Sharp.VIT * Sharp.VIT)
             step("patch_vit") {
-                for (i in 0 until Sharp.PATCHES) {
+                for (i in 0 until layout.patches) {
                     checkCancelled()
-                    status("patch_vit ${i + 1}/${Sharp.PATCHES}")
-                    pyramid[0]!!.patch(i, patch)
+                    status("patch_vit ${i + 1}/${layout.patches}")
+                    pyramid[0]!!.patch(i, patch, layout)
                     vit.input(0).writeFloat(patch)
                     vit.run()
                     vit.output(0).readFloat().copyInto(patchEnc, i * Sharp.TOKENS)
-                    if (i < Sharp.PATCHES_FULL) {
+                    if (i < layout.full) {
                         vit.output(1).readFloat().copyInto(patchLat0, i * Sharp.TOKENS)
                         vit.output(2).readFloat().copyInto(patchLat1, i * Sharp.TOKENS)
                     }
@@ -105,7 +107,7 @@ class SharpGenerator(
         }
 
         // Depth: the decoder body, then the level-0 tail in 16 windows.
-        val decoder = step("wait_decoders") { prefetch.take("depth_decoder") }
+        val decoder = step("wait_decoders") { prefetch.take(layout.decoderStage) }
         try {
             val (body, lat0) = step("depth_decoder") {
                 decoder.input(0).writeFloat(patchEnc)
@@ -323,6 +325,6 @@ class SharpGenerator(
     }
 
     private companion object {
-        val OUTPUTS = mapOf("patch_vit" to 3, "depth_decoder" to 6)
+        val OUTPUTS = mapOf("patch_vit" to 3, "depth_decoder" to 6, "depth_decoder_fast" to 6)
     }
 }

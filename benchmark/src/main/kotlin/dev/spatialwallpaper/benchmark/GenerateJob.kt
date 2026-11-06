@@ -27,6 +27,7 @@ class GenerateJob(private val context: Context, intent: Intent, private val stat
     private val precision = intent.getStringExtra("precision") ?: "fp16"
     private val dump = intent.getBooleanExtra("dump", false)
     private val adpf = intent.getBooleanExtra("adpf", false)
+    private val fast = intent.getBooleanExtra("fast", false)  // 21-patch no-overlap layout
 
     /** Creates the app-owned folders (the shell user can't create usable ones). */
     fun init() {
@@ -51,6 +52,7 @@ class GenerateJob(private val context: Context, intent: Intent, private val stat
                 status,
                 gpuPrecision = precision,
                 dumpDir = if (dump) context.getExternalFilesDir("debug/$name") else null,
+                layout = if (fast) dev.spatialwallpaper.generation.PatchLayout.FAST else dev.spatialwallpaper.generation.PatchLayout.OVERLAP,
             ).generate(photo, File(context.getExternalFilesDir("scenes"), "$name.spscene"))
         } catch (t: Throwable) {
             Log.e(TAG, "generation failed", t)
@@ -58,7 +60,7 @@ class GenerateJob(private val context: Context, intent: Intent, private val stat
         } finally {
             booster?.stop()
         }
-        result.put("bundle", bundle).put("precision", precision).put("runner", runner)
+        result.put("bundle", bundle).put("precision", precision).put("runner", runner).put("fast", fast)
             .put("adpf", booster?.describe() ?: JSONObject.NULL)
             .put("start", start)
             .put("end", state())

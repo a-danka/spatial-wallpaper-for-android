@@ -24,7 +24,7 @@ for run in cold warm; do
     echo "== generation ($run)"
     bash "$ROOT/tools/bench/generate.sh" "$PHOTO" "$BUNDLE" | grep -E '"total"|"error"|no result' || true
 done
-NAME="$(basename "${PHOTO%.*}")-fp16"
+NAME="$(basename "${PHOTO%.*}")-fp16$([[ "${FAST:-0}" == 1 ]] && echo -fast || true)"
 OUT="$(ls -d "$ROOT"/tools/bench/results/*-generate-"$NAME" | tail -1)"
 [[ -f "$OUT/$NAME.spscene" ]] || { echo "FAIL: no scene from the phone in $OUT"; exit 1; }
 

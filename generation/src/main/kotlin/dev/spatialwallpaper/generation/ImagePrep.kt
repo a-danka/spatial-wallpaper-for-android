@@ -15,8 +15,6 @@ object Sharp {
     const val GRID = 24
     const val DIM = 1024
     const val TOKENS = DIM * GRID * GRID
-    const val PATCHES = 35  // 25 at 1536 (5x5, 25% overlap) + 9 at 768 (3x3, 50%) + 1 at 384
-    const val PATCHES_FULL = 25  // only these contribute lat0 / lat1
     const val GAUSSIANS = 2 * 768 * 768
     const val ATTRS = 13  // x y z, cov xx xy xz yy yz zz, r g b, opacity
 
@@ -25,6 +23,22 @@ object Sharp {
     const val TILE = 192
     const val WINDOW = 208
     val windowStarts = intArrayOf(0, 184, 376, 560)
+}
+
+/**
+ * How the 1536 / 768 / 384 pyramid is cut into 384 px ViT patches (spconv SpnLayout):
+ * SHARP's default overlaps them (5 x 5 at 1536, 3 x 3 at 768: 35 patches); the "fast"
+ * layout doesn't (4 x 4 and 2 x 2: 21 patches, ml-sharp's experimental no-overlap mode,
+ * which needs its own depth_decoder export).
+ */
+enum class PatchLayout(val fullSide: Int, val halfSide: Int, val decoderStage: String) {
+    OVERLAP(5, 3, "depth_decoder"),
+    FAST(4, 2, "depth_decoder_fast");
+
+    val full get() = fullSide * fullSide  // only these contribute lat0 / lat1
+    val patches get() = full + halfSide * halfSide + 1
+    val fullStride get() = (Sharp.IMAGE - Sharp.VIT) / (fullSide - 1)
+    val halfStride get() = (Sharp.IMAGE / 2 - Sharp.VIT) / (halfSide - 1)
 }
 
 /** A decoded photo: packed ARGB pixels and SHARP's focal length estimate in pixels. */
@@ -133,11 +147,19 @@ class Pyramid(image01: FloatArray) {
     val quarter = boxDown(full, Sharp.IMAGE, 4, 1)
 
     /** Writes ViT patch `index` (spn_encoder.split order: rows, then columns) into `out`. */
-    fun patch(index: Int, out: FloatArray) {
+    fun patch(index: Int, out: FloatArray, layout: PatchLayout = PatchLayout.OVERLAP) {
         val v = Sharp.VIT
+        val n0 = layout.full
+        val n1 = layout.halfSide * layout.halfSide
         val (src, size, row, col) = when {
-            index < 25 -> Quad(full, Sharp.IMAGE, (index / 5) * 288, (index % 5) * 288)
-            index < 34 -> Quad(half, Sharp.IMAGE / 2, ((index - 25) / 3) * 192, ((index - 25) % 3) * 192)
+            index < n0 -> Quad(
+                full, Sharp.IMAGE,
+                (index / layout.fullSide) * layout.fullStride, (index % layout.fullSide) * layout.fullStride,
+            )
+            index < n0 + n1 -> Quad(
+                half, Sharp.IMAGE / 2,
+                ((index - n0) / layout.halfSide) * layout.halfStride, ((index - n0) % layout.halfSide) * layout.halfStride,
+            )
             else -> Quad(quarter, v, 0, 0)
         }
         for (ch in 0 until 3) for (y in 0 until v) {

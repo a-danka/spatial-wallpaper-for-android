@@ -326,6 +326,16 @@ Every decoder stage is under 2 GB. The pipeline's memory peak is now the ViTs **
 - Two runs: **34.6 s and 33.7 s** (was 42.4). The waits for `image_vit` and the decoders were under 0.1 ms. Patch runs 18.5 s (unchanged). Identical scene (1,175,035 splats). No low-memory kill.
 - The remaining time is mostly the `patch_vit` load (5.7–6.6 s) and the 35 patch runs (18.5 s); the decoders take about 8 s. In the app, the on-device fit adds about 7.5 s.
 
+**Fast mode (21 patches, no overlap): measured, then dropped (2026-11-06)** [`PatchLayout.FAST`, a `--no-overlap` depth_decoder export; `FAST=1 tools/bench/regress.sh`]:
+- **Speed:** 26.3 s warm instead of 33.4 s (14 fewer patch runs).
+- **Quality** against the overlap reference:
+  - LPIPS 0.008 at the centre, but 0.030–0.056 at ±½ L (normal mode: 0.010–0.018), failing 3 of 4 moved-eye checks;
+  - PSNR 22–26 dB (normal: 30–34);
+  - far depth 79% off.
+- **Looking at the renders:** subjects and nearby detail are unchanged. Distant, low-texture areas suffer: in the teaser's beach panel a duplicated sky/sea band appears. Without overlapping patches the encoder has less context across patch borders.
+- **User decision: not shipped**, not even as an opt-in. The generator keeps the `PatchLayout` switch for experiments only.
+- **The GPU path is near its practical floor.** About 18.5 s of the 33 s is the 35 ViT-L patch runs, at about 0.7 TFLOPS fp16, already a fair share of the Mali-G715. Batching patches might gain a few seconds at the cost of a ViT re-export. The 15 s target realistically needs the Tensor NPU: AOT-only, with a gated SDK beta that targets G4 (see the risk table).
+
 ### 4.3 Running it well on Android
 
 - Run in **WorkManager** as a long-running worker with a `mediaProcessing` foreground service (API 35+). On API 36, show a **`ProgressStyle` notification** (one segment per stage); on API 35, a standard determinate progress notification. The user can leave the app. Measured on the Pixel 9: this keeps the process in `/foreground`, so screen-off generation stays fast (§4.2). Without the FGS, a background worker is confined to the little cores and ViT loads take 45–100 s. Add an **ADPF hint session** on the model-loading thread (about 13% faster loads).
