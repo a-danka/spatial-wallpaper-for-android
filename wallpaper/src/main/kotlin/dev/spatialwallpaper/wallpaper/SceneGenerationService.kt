@@ -104,10 +104,16 @@ class SceneGenerationService : Service() {
                 if (cancelRequested) throw java.util.concurrent.CancellationException("generation cancelled")
                 status("Finding the subject")
                 val focus = SubjectFocus.focusOf(this, photo, full)
-                Scenes.saveSettings(this, scene, Scenes.Settings(focus = focus, fitW = screenW, fitH = screenH))
+                status("Choosing the depth for this photo")
+                val settings = Scenes.withAutoDepth(
+                    full, Scenes.Settings(focus = focus, fitW = screenW, fitH = screenH), screenW, screenH, apply = true,
+                )
+                Scenes.saveSettings(this, scene, settings)
                 status("Fitting the scene to this screen")
-                val fit = ScenePrep.prepare(full, scene, screenW, screenH, focus = focus)
+                val fit = ScenePrep.prepare(full, scene, screenW, screenH, intensity = settings.intensity, focus = focus)
                 result.put("subject_focus", focus?.toDouble() ?: org.json.JSONObject.NULL)
+                result.put("auto_depth", org.json.JSONObject().put("depth", settings.intensity.toDouble())
+                    .put("holes", org.json.JSONArray(settings.holes.orEmpty().map { it.toDouble() })))
                 result.put("fit", org.json.JSONObject().put("kept", fit.kept).put("total", fit.total)
                     .put("seconds", fit.seconds).put("screen", "${screenW}x$screenH"))
                 Log.i(TAG, "RESULT $result")

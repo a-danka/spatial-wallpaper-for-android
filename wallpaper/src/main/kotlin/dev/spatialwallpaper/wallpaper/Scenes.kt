@@ -123,7 +123,52 @@ object Scenes {
         /** Screen size (px, portrait) the scene file was fitted for; 0 = unknown (older scenes). */
         val fitW: Int = 0,
         val fitH: Int = 0,
+        /**
+         * Automatic depth (AutoDepth): the Depth chosen from the scene's holes, the holes
+         * measured at AutoDepth.SAMPLES, and the focus and framing they were measured for
+         * ([autoKey]). Kept next to the chosen intensity to calibrate AutoDepth.HOLE_LIMIT.
+         */
+        val autoIntensity: Float? = null,
+        val holes: List<Float>? = null,
+        val autoKey: String? = null,
     )
+
+    /** The focus and framing an automatic depth was measured for. */
+    fun autoKey(settings: Settings): String =
+        java.util.Locale.ROOT.let { "%.4f %.1f %.1f".format(it, settings.focus ?: 0f, settings.frameX, settings.frameY) }
+
+    /**
+     * The scene's automatic Depth, measured now (about 3 s, on this thread) unless known for
+     * its current focus and framing. Null for scenes without an unpruned copy.
+     */
+    fun autoDepth(context: Context, scene: File, screenWidth: Int, screenHeight: Int): Float? {
+        val settings = settings(context, scene)
+        if (settings.autoIntensity != null && settings.autoKey == autoKey(settings)) return settings.autoIntensity
+        val full = fullOf(context, scene) ?: return null
+        val measured = withAutoDepth(full, settings, screenWidth, screenHeight, apply = false)
+        // Re-read: the user may have changed something meanwhile.
+        val latest = settings(context, scene)
+        if (autoKey(latest) == autoKey(settings)) {
+            saveSettings(context, scene, latest.copy(
+                autoIntensity = measured.autoIntensity, holes = measured.holes, autoKey = measured.autoKey,
+            ))
+        }
+        return measured.autoIntensity
+    }
+
+    /** True while the scene's Depth is the automatic one (the user hasn't set another). */
+    fun followsAuto(settings: Settings): Boolean =
+        settings.autoIntensity != null && kotlin.math.abs(settings.intensity - settings.autoIntensity) < 0.01f
+
+    /**
+     * `settings` with the automatic Depth measured for its focus and framing (about 3 s);
+     * with [apply], also used as the Depth.
+     */
+    fun withAutoDepth(full: File, settings: Settings, screenWidth: Int, screenHeight: Int, apply: Boolean): Settings {
+        val m = AutoDepth.measure(full, screenWidth, screenHeight, settings.focus, settings.frameX, settings.frameY)
+        val measured = settings.copy(autoIntensity = m.depth, holes = m.holes.toList(), autoKey = autoKey(settings))
+        return if (apply) measured.copy(intensity = m.depth) else measured
+    }
 
     fun settings(context: Context, scene: File): Settings {
         val file = settingsFile(context, scene)
@@ -137,6 +182,9 @@ object Scenes {
                 frameY = json.optDouble("frame_y", 0.0).toFloat(),
                 fitW = json.optInt("fit_w", 0),
                 fitH = json.optInt("fit_h", 0),
+                autoIntensity = if (json.has("auto_intensity")) json.getDouble("auto_intensity").toFloat() else null,
+                holes = json.optJSONArray("holes")?.let { a -> List(a.length()) { a.getDouble(it).toFloat() } },
+                autoKey = json.optString("auto_key").ifEmpty { null },
             )
         }.getOrDefault(Settings())
     }
@@ -146,6 +194,9 @@ object Scenes {
         settings.focus?.let { json.put("focus", it.toDouble()) }
         json.put("frame_x", settings.frameX.toDouble()).put("frame_y", settings.frameY.toDouble())
         json.put("fit_w", settings.fitW).put("fit_h", settings.fitH)
+        settings.autoIntensity?.let { json.put("auto_intensity", it.toDouble()) }
+        settings.holes?.let { h -> json.put("holes", org.json.JSONArray(h.map { it.toDouble() })) }
+        settings.autoKey?.let { json.put("auto_key", it) }
         settingsFile(context, scene).writeText(json.toString(2))
     }
 

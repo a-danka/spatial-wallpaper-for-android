@@ -36,6 +36,49 @@ class RenderBenchActivity : Activity() {
         val results = getExternalFilesDir("results")!!
         var scene = intent.getStringExtra("scene") ?: "ref.spscene"
         if (scene == "init") {
+            // Finish first: a top activity whose process dies is relaunched with the same intent.
+            finish()
+            Process.killProcess(Process.myPid())
+            return
+        }
+        // --es generate photo-123.jpg: create a scene from a photo already in the app's photo
+        // folder through the app's own SceneGenerationService (as "New scene" does after the
+        // picker), then exit; the service keeps running in its own process.
+        intent.getStringExtra("generate")?.let { name ->
+            val bounds = windowManager.maximumWindowMetrics.bounds
+            SceneGenerationService.start(
+                this, File(Scenes.photosDir(this), name),
+                minOf(bounds.width(), bounds.height()), maxOf(bounds.width(), bounds.height()),
+            )
+            // Finish first: a top activity whose process dies is relaunched with the same intent.
+            finish()
+            Process.killProcess(Process.myPid())
+            return
+        }
+        // --ez holes true: measure automatic depth (AutoDepth) on the unpruned copy of an
+        // app scene (--es scene photo-123.spscene) with its saved focus and framing, write
+        // results/holes-<base>.json and exit.
+        if (intent.getBooleanExtra("holes", false)) {
+            val chosen = File(scenes, scene)
+            val settings = Scenes.settings(this, chosen)
+            val bounds = windowManager.maximumWindowMetrics.bounds
+            val m = AutoDepth.measure(
+                Scenes.fullOf(this, chosen) ?: chosen,
+                minOf(bounds.width(), bounds.height()), maxOf(bounds.width(), bounds.height()),
+                focus = settings.focus, offsetX = settings.frameX, offsetY = settings.frameY,
+            )
+            File(results, "holes-${Scenes.baseName(chosen)}.json").writeText(
+                JSONObject()
+                    .put("depths", org.json.JSONArray(AutoDepth.SAMPLES.map { it.toDouble() }))
+                    .put("holes", org.json.JSONArray(m.holes.map { it.toDouble() }))
+                    .put("auto", m.depth.toDouble())
+                    .put("shift_cap", m.shiftCap.toDouble())
+                    .put("chosen", settings.intensity.toDouble())
+                    .put("seconds", m.seconds)
+                    .toString(2),
+            )
+            // Finish first: a top activity whose process dies is relaunched with the same intent.
+            finish()
             Process.killProcess(Process.myPid())
             return
         }

@@ -109,4 +109,30 @@ JNIEXPORT jstring JNICALL Java_dev_spatialwallpaper_render_ScenePruner_nativePru
     return r.error.empty() ? nullptr : env->NewStringUTF(r.error.c_str());
 }
 
+// Hole fractions per view; views are (x, y, z, zoom) quadruples. Writes one float per
+// view into fractionsOut; returns an error or null.
+JNIEXPORT jstring JNICALL Java_dev_spatialwallpaper_render_ScenePruner_nativeMeasureHoles(
+    JNIEnv* env, jclass, jstring in, jint width, jint height, jfloat focus, jfloat offsetX, jfloat offsetY,
+    jfloat margin, jfloat holeTransmittance, jfloatArray views, jfloatArray fractionsOut) {
+    spatial::HoleParams params;
+    params.width = width;
+    params.height = height;
+    params.focus = focus;
+    params.offsetX = offsetX;
+    params.offsetY = offsetY;
+    params.margin = margin;
+    params.holeTransmittance = holeTransmittance;
+    const jsize nv = env->GetArrayLength(views) / 4;
+    std::vector<float> v(size_t(nv) * 4);
+    env->GetFloatArrayRegion(views, 0, nv * 4, v.data());
+    for (jsize i = 0; i < nv; ++i) params.views.push_back({{v[4 * i], v[4 * i + 1], v[4 * i + 2]}, v[4 * i + 3]});
+    const char* inPath = env->GetStringUTFChars(in, nullptr);
+    std::string error;
+    std::vector<float> fractions = spatial::measureHoles(inPath, params, error);
+    env->ReleaseStringUTFChars(in, inPath);
+    if (!error.empty()) return env->NewStringUTF(error.c_str());
+    env->SetFloatArrayRegion(fractionsOut, 0, jsize(fractions.size()), fractions.data());
+    return nullptr;
+}
+
 }  // extern "C"

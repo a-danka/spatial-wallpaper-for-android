@@ -32,4 +32,25 @@ struct PruneResult {
 // to some pixel from some eye, and writes them (same order, header updated) to `out`.
 PruneResult pruneScene(const std::string& in, const std::string& out, const PruneParams& params);
 
+// Automatic depth (PLAN.md section 8): renders views of the scene and counts the pixels
+// its splats leave see-through, the disocclusions that open as the eye moves.
+struct HoleView {
+    std::array<float, 3> eye{};  // m
+    float zoom = 1.0f;           // the overscan for this view's depth intensity
+};
+
+struct HoleParams {
+    int width = 0;  // framebuffer (after render scale)
+    int height = 0;
+    float focus = 0.0f;    // look-at depth (m); 0 = the header's
+    float offsetX = 0.0f;  // framing (source px)
+    float offsetY = 0.0f;
+    float margin = 0.2f;   // left out of each dimension, half on each side
+    float holeTransmittance = 0.1f;  // a pixel is a hole if more than this shows through
+    std::vector<HoleView> views;
+};
+
+// Per view, the fraction of the inner window's pixels that are holes. Sets `error` on failure.
+std::vector<float> measureHoles(const std::string& in, const HoleParams& params, std::string& error);
+
 }  // namespace spatial

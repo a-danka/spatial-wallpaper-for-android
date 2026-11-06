@@ -111,37 +111,38 @@ void parallelFor(int n, Fn fn) {
     for (auto& t : pool) t.join();
 }
 
-}  // namespace
+// The scene file as read: header and unpacked splats (file order: back to front).
+struct LoadedScene {
+    SceneHeader header{};
+    std::vector<uint8_t> raw;  // the file, for writing kept splats verbatim
+    std::vector<Splat> splats;
+};
 
-PruneResult pruneScene(const std::string& in, const std::string& out, const PruneParams& params) {
-    PruneResult result;
-    const auto start = std::chrono::steady_clock::now();
-    std::vector<uint8_t> raw;
+std::string loadScene(const std::string& in, LoadedScene& scene) {
     if (FILE* fp = std::fopen(in.c_str(), "rb")) {
         std::fseek(fp, 0, SEEK_END);
-        raw.resize(size_t(std::ftell(fp)));
+        scene.raw.resize(size_t(std::ftell(fp)));
         std::fseek(fp, 0, SEEK_SET);
-        const size_t got = std::fread(raw.data(), 1, raw.size(), fp);
+        const size_t got = std::fread(scene.raw.data(), 1, scene.raw.size(), fp);
         std::fclose(fp);
-        if (got != raw.size()) return {"short read: " + in};
+        if (got != scene.raw.size()) return "short read: " + in;
     } else {
-        return {"cannot open " + in};
+        return "cannot open " + in;
     }
-    SceneHeader header;
-    if (raw.size() < sizeof(header)) return {"not a scene: " + in};
-    std::memcpy(&header, raw.data(), sizeof(header));
-    if (std::memcmp(header.magic, "SPSC", 4) != 0 || header.version != 1) return {"not a .spscene v1: " + in};
+    SceneHeader& header = scene.header;
+    if (scene.raw.size() < sizeof(header)) return "not a scene: " + in;
+    std::memcpy(&header, scene.raw.data(), sizeof(header));
+    if (std::memcmp(header.magic, "SPSC", 4) != 0 || header.version != 1) return "not a .spscene v1: " + in;
     const uint32_t n = header.count;
-    if (raw.size() < sizeof(header) + size_t(n) * 32) return {"truncated: " + in};
-    const auto* words = reinterpret_cast<const uint32_t*>(raw.data() + sizeof(header));
-
-    std::vector<Splat> splats(n);
+    if (scene.raw.size() < sizeof(header) + size_t(n) * 32) return "truncated: " + in;
+    const auto* words = reinterpret_cast<const uint32_t*>(scene.raw.data() + sizeof(header));
+    scene.splats.resize(n);
     const float covInv = 1.0f / header.covScale;
     parallelFor(int((n + 4095) / 4096), [&](int block) {
         const uint32_t end = std::min<uint32_t>(n, uint32_t(block + 1) * 4096);
         for (uint32_t i = uint32_t(block) * 4096; i < end; ++i) {
             const uint32_t* w = words + size_t(i) * 8;
-            Splat& s = splats[i];
+            Splat& s = scene.splats[i];
             std::memcpy(&s.x, w, 12);
             for (int k = 0; k < 3; ++k) {
                 s.cov[2 * k] = halfToFloat(uint16_t(w[3 + k] & 0xFFFF)) * covInv;
@@ -150,80 +151,111 @@ PruneResult pruneScene(const std::string& in, const std::string& out, const Prun
             s.opacity = halfToFloat(uint16_t(w[7] >> 16));
         }
     });
+    return {};
+}
+
+// Buffers reused across views.
+struct Workspace {
+    std::vector<Projected> proj;
+    std::vector<uint32_t> tileStart, tileFill, lists;
+};
+
+// Renders one view front to back as the renderer's blending gives: w x h pixels, focal
+// length f, principal point (cx0, cy0), looking at depth `focus` from `eye`. Calls
+// onSplat(i, most) with a splat's largest alpha * T within a tile (when > 0), and
+// onTile(ox, oy, trans) with each 16 x 16 tile's final transmittance.
+template <typename SplatFn, typename TileFn>
+void renderView(const std::vector<Splat>& splats, float focus, int w, int h, float f, float cx0, float cy0,
+                const float eye[3], Workspace& ws, SplatFn onSplat, TileFn onTile) {
+    const uint32_t n = uint32_t(splats.size());
+    const int tilesX = (w + kTile - 1) / kTile, tilesY = (h + kTile - 1) / kTile, tiles = tilesX * tilesY;
+    ws.proj.resize(n);
+    ws.tileStart.assign(size_t(tiles) + 1, 0);
+    ws.tileFill.resize(tiles);
+    float view[16];
+    lookAt(eye, focus, view);
+    parallelFor(int((n + 4095) / 4096), [&](int block) {
+        const uint32_t end = std::min<uint32_t>(n, uint32_t(block + 1) * 4096);
+        for (uint32_t i = uint32_t(block) * 4096; i < end; ++i) project(splats[i], view, f, cx0, cy0, w, h, ws.proj[i]);
+    });
+    // Bin into tiles, keeping file (back-to-front) order within each tile.
+    for (uint32_t i = 0; i < n; ++i) {
+        const Projected& p = ws.proj[i];
+        if (!p.valid) continue;
+        for (int ty = p.y0 / kTile; ty <= p.y1 / kTile; ++ty)
+            for (int tx = p.x0 / kTile; tx <= p.x1 / kTile; ++tx) ++ws.tileStart[size_t(ty) * tilesX + tx + 1];
+    }
+    for (int t = 0; t < tiles; ++t) ws.tileStart[t + 1] += ws.tileStart[t];
+    ws.lists.resize(ws.tileStart[tiles]);
+    std::copy(ws.tileStart.begin(), ws.tileStart.end() - 1, ws.tileFill.begin());
+    for (uint32_t i = 0; i < n; ++i) {
+        const Projected& p = ws.proj[i];
+        if (!p.valid) continue;
+        for (int ty = p.y0 / kTile; ty <= p.y1 / kTile; ++ty)
+            for (int tx = p.x0 / kTile; tx <= p.x1 / kTile; ++tx) ws.lists[ws.tileFill[size_t(ty) * tilesX + tx]++] = i;
+    }
+
+    // Each tile front to back: alpha * T per pixel.
+    parallelFor(tiles, [&](int t) {
+        const int ox = (t % tilesX) * kTile, oy = (t / tilesX) * kTile;
+        float trans[kTile * kTile];
+        std::fill(std::begin(trans), std::end(trans), 1.0f);
+        int open = std::min(kTile, w - ox) * std::min(kTile, h - oy);
+        for (uint32_t k = ws.tileStart[t + 1]; k-- > ws.tileStart[t] && open > 0;) {
+            const uint32_t i = ws.lists[k];
+            const Projected& p = ws.proj[i];
+            float most = 0.0f;
+            // Peak test: the splat's full opacity at its centre's pixel. A splat smaller
+            // than a pixel can miss every pixel centre at the sampled eyes yet hit one
+            // between them, so this keeps it if it is visible there at all.
+            const int px = int(std::floor(p.cx)) - ox, py = int(std::floor(p.cy)) - oy;
+            if (px >= 0 && px < kTile && py >= 0 && py < kTile) most = std::min(kMaxAlpha, p.opacity) * trans[py * kTile + px];
+            const int x0 = std::max(p.x0, ox) - ox, x1 = std::min(p.x1, ox + kTile - 1) - ox;
+            const int y0 = std::max(p.y0, oy) - oy, y1 = std::min(p.y1, oy + kTile - 1) - oy;
+            for (int y = y0; y <= y1; ++y) {
+                const float dy = float(oy + y) + 0.5f - p.cy;
+                for (int x = x0; x <= x1; ++x) {
+                    float& tr = trans[y * kTile + x];
+                    if (tr < kOpaque) continue;
+                    const float dx = float(ox + x) + 0.5f - p.cx;
+                    const float power = -0.5f * (p.a * dx * dx + p.c * dy * dy) - p.b * dx * dy;
+                    if (power > 0.0f) continue;
+                    const float alpha = std::min(kMaxAlpha, p.opacity * std::exp(power));
+                    if (alpha < kMinAlpha) continue;
+                    most = std::max(most, alpha * tr);
+                    tr *= 1.0f - alpha;
+                    if (tr < kOpaque) --open;
+                }
+            }
+            if (most > 0.0f) onSplat(i, most);
+        }
+        onTile(ox, oy, trans);
+    });
+}
+
+}  // namespace
+
+PruneResult pruneScene(const std::string& in, const std::string& out, const PruneParams& params) {
+    PruneResult result;
+    const auto start = std::chrono::steady_clock::now();
+    LoadedScene scene;
+    if (std::string err = loadScene(in, scene); !err.empty()) return {err};
+    SceneHeader header = scene.header;
+    const uint32_t n = header.count;
+    const auto* words = reinterpret_cast<const uint32_t*>(scene.raw.data() + sizeof(header));
 
     const int w = params.width, h = params.height;
-    const int tilesX = (w + kTile - 1) / kTile, tilesY = (h + kTile - 1) / kTile, tiles = tilesX * tilesY;
     const float cover = std::max(float(w) / float(header.width), float(h) / float(header.height));
     const float f = header.focalPx * cover * params.zoom;
     if (params.focus > 0.0f) header.focus = params.focus;  // framed with, and stored in the output
     std::vector<std::atomic<uint32_t>> best(n);
     for (auto& b : best) b.store(0, std::memory_order_relaxed);
-    std::vector<Projected> proj(n);
-    std::vector<uint32_t> tileStart(size_t(tiles) + 1), tileFill(tiles);
-    std::vector<uint32_t> lists;
-
+    Workspace ws;
     for (const auto& eye : params.eyes) {
-        float view[16];
-        lookAt(eye.data(), header.focus, view);
-        parallelFor(int((n + 4095) / 4096), [&](int block) {
-            const uint32_t end = std::min<uint32_t>(n, uint32_t(block + 1) * 4096);
-            for (uint32_t i = uint32_t(block) * 4096; i < end; ++i)
-                project(splats[i], view, f, 0.5f * float(w) - params.offsetX * f / header.focalPx,
-                        0.5f * float(h) - params.offsetY * f / header.focalPx, w, h, proj[i]);
-        });
-        // Bin into tiles, keeping file (back-to-front) order within each tile.
-        std::fill(tileStart.begin(), tileStart.end(), 0);
-        for (uint32_t i = 0; i < n; ++i) {
-            const Projected& p = proj[i];
-            if (!p.valid) continue;
-            for (int ty = p.y0 / kTile; ty <= p.y1 / kTile; ++ty)
-                for (int tx = p.x0 / kTile; tx <= p.x1 / kTile; ++tx) ++tileStart[size_t(ty) * tilesX + tx + 1];
-        }
-        for (int t = 0; t < tiles; ++t) tileStart[t + 1] += tileStart[t];
-        lists.resize(tileStart[tiles]);
-        std::copy(tileStart.begin(), tileStart.end() - 1, tileFill.begin());
-        for (uint32_t i = 0; i < n; ++i) {
-            const Projected& p = proj[i];
-            if (!p.valid) continue;
-            for (int ty = p.y0 / kTile; ty <= p.y1 / kTile; ++ty)
-                for (int tx = p.x0 / kTile; tx <= p.x1 / kTile; ++tx) lists[tileFill[size_t(ty) * tilesX + tx]++] = i;
-        }
-
-        // Each tile front to back: alpha * T per pixel, as the renderer's blending gives.
-        parallelFor(tiles, [&](int t) {
-            const int ox = (t % tilesX) * kTile, oy = (t / tilesX) * kTile;
-            float trans[kTile * kTile];
-            std::fill(std::begin(trans), std::end(trans), 1.0f);
-            int open = std::min(kTile, w - ox) * std::min(kTile, h - oy);
-            for (uint32_t k = tileStart[t + 1]; k-- > tileStart[t] && open > 0;) {
-                const uint32_t i = lists[k];
-                const Projected& p = proj[i];
-                float most = 0.0f;
-                // Peak test: the splat's full opacity at its centre's pixel. A splat smaller
-                // than a pixel can miss every pixel centre at the sampled eyes yet hit one
-                // between them, so this keeps it if it is visible there at all.
-                const int px = int(std::floor(p.cx)) - ox, py = int(std::floor(p.cy)) - oy;
-                if (px >= 0 && px < kTile && py >= 0 && py < kTile) most = std::min(kMaxAlpha, p.opacity) * trans[py * kTile + px];
-                const int x0 = std::max(p.x0, ox) - ox, x1 = std::min(p.x1, ox + kTile - 1) - ox;
-                const int y0 = std::max(p.y0, oy) - oy, y1 = std::min(p.y1, oy + kTile - 1) - oy;
-                for (int y = y0; y <= y1; ++y) {
-                    const float dy = float(oy + y) + 0.5f - p.cy;
-                    for (int x = x0; x <= x1; ++x) {
-                        float& tr = trans[y * kTile + x];
-                        if (tr < kOpaque) continue;
-                        const float dx = float(ox + x) + 0.5f - p.cx;
-                        const float power = -0.5f * (p.a * dx * dx + p.c * dy * dy) - p.b * dx * dy;
-                        if (power > 0.0f) continue;
-                        const float alpha = std::min(kMaxAlpha, p.opacity * std::exp(power));
-                        if (alpha < kMinAlpha) continue;
-                        most = std::max(most, alpha * tr);
-                        tr *= 1.0f - alpha;
-                        if (tr < kOpaque) --open;
-                    }
-                }
-                if (most > 0.0f) atomicMax(best[i], most);
-            }
-        });
+        renderView(scene.splats, header.focus, w, h, f, 0.5f * float(w) - params.offsetX * f / header.focalPx,
+                   0.5f * float(h) - params.offsetY * f / header.focalPx, eye.data(), ws,
+                   [&](uint32_t i, float most) { atomicMax(best[i], most); },
+                   [](int, int, const float*) {});
     }
 
     uint32_t thresholdBits;
@@ -253,6 +285,38 @@ PruneResult pruneScene(const std::string& in, const std::string& out, const Prun
     result.kept = kept;
     result.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     return result;
+}
+
+std::vector<float> measureHoles(const std::string& in, const HoleParams& params, std::string& error) {
+    LoadedScene scene;
+    error = loadScene(in, scene);
+    if (!error.empty()) return {};
+    const SceneHeader& header = scene.header;
+    const int w = params.width, h = params.height;
+    const float cover = std::max(float(w) / float(header.width), float(h) / float(header.height));
+    const float focus = params.focus > 0.0f ? params.focus : header.focus;
+    // The inner window: `margin` of each dimension left out, half on each side.
+    const int wx0 = int(0.5f * params.margin * float(w)), wx1 = w - wx0;
+    const int wy0 = int(0.5f * params.margin * float(h)), wy1 = h - wy0;
+    const double windowPx = double(wx1 - wx0) * double(wy1 - wy0);
+    std::vector<float> fractions;
+    Workspace ws;
+    for (const auto& v : params.views) {
+        const float f = header.focalPx * cover * v.zoom;
+        std::atomic<uint64_t> holes{0};
+        renderView(scene.splats, focus, w, h, f, 0.5f * float(w) - params.offsetX * f / header.focalPx,
+                   0.5f * float(h) - params.offsetY * f / header.focalPx, v.eye.data(), ws,
+                   [](uint32_t, float) {},
+                   [&](int ox, int oy, const float* trans) {
+                       uint64_t count = 0;
+                       for (int y = std::max(oy, wy0); y < std::min(oy + kTile, wy1); ++y)
+                           for (int x = std::max(ox, wx0); x < std::min(ox + kTile, wx1); ++x)
+                               if (trans[(y - oy) * kTile + (x - ox)] > params.holeTransmittance) ++count;
+                       if (count) holes.fetch_add(count, std::memory_order_relaxed);
+                   });
+        fractions.push_back(float(double(holes.load()) / windowPx));
+    }
+    return fractions;
 }
 
 }  // namespace spatial

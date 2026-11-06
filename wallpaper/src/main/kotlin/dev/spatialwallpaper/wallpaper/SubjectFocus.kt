@@ -8,6 +8,7 @@ import android.util.Log
 import com.google.android.gms.common.moduleinstall.ModuleInstall
 import com.google.android.gms.common.moduleinstall.ModuleInstallRequest
 import com.google.android.gms.tasks.Tasks
+import com.google.mlkit.common.MlKit
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.segmentation.subject.SubjectSegmentation
 import com.google.mlkit.vision.segmentation.subject.SubjectSegmenterOptions
@@ -50,6 +51,9 @@ object SubjectFocus {
     }
 
     private fun subjectMask(context: Context, photo: File): Mask? {
+        // ML Kit initialises itself (a content provider) in the app's main process only;
+        // generation runs in its own :generate process, where it must be done here.
+        runCatching { MlKit.initialize(context.applicationContext) }  // throws if already done
         // Upright (ImageDecoder applies EXIF orientation), as SHARP saw the photo.
         val bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(photo)) { decoder, info, _ ->
             val longest = maxOf(info.size.width, info.size.height)

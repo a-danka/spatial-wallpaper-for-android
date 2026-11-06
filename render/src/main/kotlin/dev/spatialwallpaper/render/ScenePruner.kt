@@ -42,6 +42,40 @@ object ScenePruner {
         return Result(stats[0].toInt(), stats[1].toInt(), stats[2])
     }
 
+    /** One view for [measureHoles]: an eye position (m) and the overscan zoom used with it. */
+    class HoleView(val x: Float, val y: Float, val z: Float, val zoom: Float)
+
+    /**
+     * Renders each view as [SplatRenderer] would and returns, per view, the fraction of
+     * the inner window's pixels where more than [holeTransmittance] shows through: the
+     * disocclusions SHARP's splats leave open as the eye moves (automatic depth).
+     * [margin] of each dimension (half per side) is left out: the overscan covers the borders.
+     */
+    fun measureHoles(
+        input: File,
+        width: Int,
+        height: Int,
+        views: List<HoleView>,
+        focus: Float? = null,
+        offsetX: Float = 0f,
+        offsetY: Float = 0f,
+        margin: Float = 0.2f,
+        holeTransmittance: Float = 0.1f,
+    ): FloatArray {
+        val flat = FloatArray(views.size * 4).also { a ->
+            views.forEachIndexed { i, v -> a[4 * i] = v.x; a[4 * i + 1] = v.y; a[4 * i + 2] = v.z; a[4 * i + 3] = v.zoom }
+        }
+        val out = FloatArray(views.size)
+        nativeMeasureHoles(input.path, width, height, focus ?: 0f, offsetX, offsetY, margin, holeTransmittance, flat, out)
+            ?.let { error(it) }
+        return out
+    }
+
+    @JvmStatic private external fun nativeMeasureHoles(
+        input: String, width: Int, height: Int, focus: Float, offsetX: Float, offsetY: Float,
+        margin: Float, holeTransmittance: Float, views: FloatArray, fractionsOut: FloatArray,
+    ): String?
+
     @JvmStatic private external fun nativePrune(
         input: String, output: String, width: Int, height: Int, zoom: Float, threshold: Float, focus: Float,
         offsetX: Float, offsetY: Float, eyes: FloatArray, edges: FloatArray, statsOut: DoubleArray,

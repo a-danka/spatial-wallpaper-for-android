@@ -722,6 +722,27 @@ Kotlin, Coroutines/Flow, Hilt, Gradle version catalog. `targetSdk 36`, `compileS
     - **Verified on a real Google Photos crop:** a 2068×3125 crop of a Pixel 9 photo kept `PixelXDimension`/`PixelYDimension` at 3072×4080. Its focal length is now 2833 px, where the old rule gave 2078 px: about 36% more parallax, as the camera actually took it.
     - That scene costs 31.8 ms of GPU per frame at full resolution, against 29.2 ms for an uncropped 12 MP scene: 801k fitted splats against 651k.
     - **Found along the way:** twice, the lock-screen wallpaper engine rendered behind the app's preview, which made both stutter (p95 95–129 ms). The cause wasn't reproduced; normal unlocks and app updates hide the engine correctly. Now the preview takes the GPU for itself (`ScenePlayer.setExclusive`), and the engine logs its visibility changes, so a repeat names the trigger.
+- **Automatic Depth (2026-11-06)** [`AutoDepth`, `ScenePruner.measureHoles`; measured on the Pixel 9]:
+  - **Measurement.** The pruner's per-eye pass (`prune.cpp` `renderView`, now shared by pruning and this measurement) renders the unpruned scene as the wallpaper frames it: screen at render scale 0.4, the scene's focus and framing, and the overscan zoom for each Depth. It renders from the four tilt corners at Depth 0.25, 0.35, 0.5, 0.7 and 1.0, and counts holes (transmittance > 0.1) in the inner 80% of the screen. About 3 s per scene. The refactored pruner writes byte-identical fitted scenes at the same speed (5.2–5.9 s).
+  - **Two limits:**
+    - **Holes:** the worst corner stays under 0.08% of the window.
+    - **Slide:** the nearest or farthest content, relative to the focus, moves at most 7% of the screen width at full tilt.
+
+    The Depth is the largest 0.05 step that passes both, never below 0.25.
+  - **Calibration on the user's 4 hand-tuned scenes** (in-sample, so new photos are the real test):
+    - The hole limit alone gives 0.25 / 0.25 / 0.35 / 0.45 against the user's 0.25 / 0.25 / 0.35 / 0.40.
+    - At their chosen Depths their content slid 4.3–7.0% of the screen width, which set the slide limit.
+  - **Why holes alone failed:** on a close selfie (near 0.28 m), subject detection failed at generation, so the focus stayed at SHARP's 2 m. Heavy smearing then covered the holes instead of opening them: holes stayed under 0.06% up to Depth 1.0, and generation chose 1.0. With the slide limit that scene gets about 0.35, or 0.40 with the face in focus.
+  - **Where it applies:**
+    - **New scenes:** chosen at generation, after subject focus and before fitting.
+    - **Depth dialog:** shows "Best for this photo" with a "Use it" button. Older scenes are measured when it first opens, and the value is remembered for that focus and framing.
+    - **Focus or framing changes:** a scene still on its automatic Depth gets it measured again and applied.
+  - **Subject focus at generation never worked:** ML Kit initialises itself through a content provider in the app's main process only, and generation runs in `:generate`, so `SubjectFocus` failed there with "MlKitContext has not been initialized". It worked later from the app (main process), which is why the selfie's focus arrived only after generation. `SubjectFocus` now initialises ML Kit itself. Verified: a generation from the teaser found the subject (35% of the photo, focus 0.75 m).
+  - **Checked on the phone:**
+    - A generation through `SceneGenerationService` (via the `--es generate` bench hook) measured, chose and fitted the scene at the chosen Depth.
+    - The Depth dialog showed the stored value at once.
+    - A focus reset measured again and refitted.
+  - **Calibration data keeps accruing:** each scene's settings keep the automatic Depth and the measured holes next to the Depth in use. With 10–15 scenes where the user changed Depth, refit both limits.
 - **Per-stage numerical tests** (depth, Gaussian params, final renders) of the device output vs golden: PSNR, LPIPS, DISTS (the metrics SHARP reports).
 - **Test set** of about 200 photos: portraits, pets, food/macro, landscapes and sky, indoor, night, thin structures (hair, fences, leaves), reflections and glass, and images without EXIF (screenshots, downloads).
 - **Side-by-side** with iPhone (iOS 26) Spatial Scenes on the same photos, via screen recordings with matched tilt, plus Pixel Cinematic. Run a blind preference study.

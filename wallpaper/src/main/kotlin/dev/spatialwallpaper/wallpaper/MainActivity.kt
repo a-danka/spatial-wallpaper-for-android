@@ -183,6 +183,10 @@ class MainActivity : ComponentActivity() {
                         if (Scenes.fullOf(this, scene) == null) null else Scenes.settings(this, scene).intensity
                     },
                     onDepth = ::adjustDepth,
+                    autoDepthOf = { scene ->
+                        val bounds = windowManager.maximumWindowMetrics.bounds
+                        Scenes.autoDepth(this, scene, minOf(bounds.width(), bounds.height()), maxOf(bounds.width(), bounds.height()))
+                    },
                     onFocus = { scene, point -> adjustFocus(scene, point) },
                     onSubjectFocus = { adjustFocus(it, null, subject = true) },
                     onPreview = { startActivity(ScenePreviewActivity.intent(this, it)) },
@@ -303,6 +307,18 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * New focus or framing: if the scene's Depth is still the automatic one, measure it
+     * again for them and use the new value (on this background thread, about 3 s).
+     */
+    private fun followAuto(scene: File, settings: Scenes.Settings): Scenes.Settings {
+        val old = Scenes.settings(this, scene)
+        if (!Scenes.followsAuto(old)) return settings
+        val full = Scenes.fullOf(this, scene) ?: return settings
+        val bounds = windowManager.maximumWindowMetrics.bounds
+        return Scenes.withAutoDepth(full, settings, minOf(bounds.width(), bounds.height()), maxOf(bounds.width(), bounds.height()), apply = true)
+    }
+
     /** Opens the Frame editor: the window the screen shows, and how far it can move. */
     private fun openFrame(scene: File) {
         val bounds = windowManager.maximumWindowMetrics.bounds
@@ -347,7 +363,7 @@ class MainActivity : ComponentActivity() {
         val bounds = windowManager.maximumWindowMetrics.bounds
         thread {
             val message = runCatching {
-                val settings = Scenes.settings(this, scene).copy(frameX = x, frameY = y)
+                val settings = followAuto(scene, Scenes.settings(this, scene).copy(frameX = x, frameY = y))
                 Scenes.refit(this, scene, settings, minOf(bounds.width(), bounds.height()), maxOf(bounds.width(), bounds.height()))
             }.fold(
                 { "Framing saved." + if (scene == current || scene == currentLock) " The wallpaper updates the next time it is shown." else "" },
@@ -377,7 +393,7 @@ class MainActivity : ComponentActivity() {
                         ?: error("no clear subject found in this photo")
                     else -> null
                 }
-                val settings = Scenes.settings(this, scene).copy(focus = focus)
+                val settings = followAuto(scene, Scenes.settings(this, scene).copy(focus = focus))
                 Scenes.refit(this, scene, settings, minOf(bounds.width(), bounds.height()), maxOf(bounds.width(), bounds.height()))
                 focus
             }.fold(
@@ -511,6 +527,8 @@ private fun App(
     onInstall: (Uri) -> Unit,
     intensityOf: (File) -> Float?,
     onDepth: (File, Float) -> Unit,
+    /** The scene's automatic Depth (may take seconds: call off the main thread). */
+    autoDepthOf: (File) -> Float?,
     onFocus: (File, Pair<Float, Float>?) -> Unit,
     onSubjectFocus: (File) -> Unit,
     onPreview: (File) -> Unit,
@@ -635,6 +653,7 @@ private fun App(
     toAdjust?.let { (scene, initial) ->
         DepthDialog(
             initial = initial,
+            autoDepth = { autoDepthOf(scene) },
             onDismiss = { toAdjust = null },
             onApply = { onDepth(scene, it); toAdjust = null },
         )
@@ -891,8 +910,12 @@ private fun FocusDialog(
 }
 
 @Composable
-private fun DepthDialog(initial: Float, onDismiss: () -> Unit, onApply: (Float) -> Unit) {
+private fun DepthDialog(initial: Float, autoDepth: () -> Float?, onDismiss: () -> Unit, onApply: (Float) -> Unit) {
     var value by remember { mutableStateOf(initial) }
+    // Measured once per focus and framing (about 3 s), then remembered with the scene.
+    val auto by produceState<Float?>(null) {
+        this.value = withContext(Dispatchers.Default) { runCatching { autoDepth() }.getOrNull() }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Depth") },
@@ -919,6 +942,17 @@ private fun DepthDialog(initial: Float, onDismiss: () -> Unit, onApply: (Float) 
                     "More depth crops the photo a little more, so its edges stay hidden.",
                     style = MaterialTheme.typography.bodySmall,
                 )
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) {
+                    val a = auto
+                    Text(
+                        if (a == null) "Finding the best depth for this photo..." else "Best for this photo: ${(a * 100).toInt()}%",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (a != null && kotlin.math.abs(a - value) > 0.01f) {
+                        TextButton(onClick = { value = a }) { Text("Use it") }
+                    }
+                }
             }
         },
         confirmButton = { TextButton(onClick = { onApply(value) }) { Text("Apply") } },
