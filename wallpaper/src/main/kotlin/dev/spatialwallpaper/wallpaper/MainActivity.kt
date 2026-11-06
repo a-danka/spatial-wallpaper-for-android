@@ -19,7 +19,12 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -113,6 +118,7 @@ class MainActivity : ComponentActivity() {
     private var installing by mutableStateOf<Pair<String, Float>?>(null)  // model copy status
     private var options by mutableStateOf(Scenes.Options())
     private var onboarded by mutableStateOf(true)
+    private var framing by mutableStateOf<FrameSpec?>(null)  // the Frame editor, when open
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -171,6 +177,10 @@ class MainActivity : ComponentActivity() {
                     onFocus = { scene, point -> adjustFocus(scene, point) },
                     onSubjectFocus = { adjustFocus(it, null, subject = true) },
                     onPreview = { startActivity(ScenePreviewActivity.intent(this, it)) },
+                    framing = framing,
+                    onFrame = ::openFrame,
+                    onFrameApply = { scene, x, y -> framing = null; applyFrame(scene, x, y) },
+                    onFrameDismiss = { framing = null },
                     onCancel = { SceneGenerationService.cancel(this) },
                     options = options,
                     onOptions = { Scenes.setOptions(this, it); options = it },
@@ -275,6 +285,64 @@ class MainActivity : ComponentActivity() {
             }.fold(
                 { "Depth set to ${(intensity * 100).toInt()}%." + if (scene == current) " The wallpaper updates the next time it is shown." else "" },
                 { "Could not adjust the depth: ${it.message}" },
+            )
+            runOnUiThread {
+                progress = null
+                lastMessage = message
+                refresh()
+            }
+        }
+    }
+
+    /** Opens the Frame editor: the window the screen shows, and how far it can move. */
+    private fun openFrame(scene: File) {
+        val bounds = windowManager.maximumWindowMetrics.bounds
+        val screenW = minOf(bounds.width(), bounds.height())
+        val screenH = maxOf(bounds.width(), bounds.height())
+        thread {
+            val spec = runCatching {
+                val full = Scenes.fullOf(this, scene) ?: error("no unpruned copy")
+                val settings = Scenes.settings(this, scene)
+                val raw = readSceneGeometry(full)
+                val geometry = settings.focus?.let { raw.copy(focus = it) } ?: raw
+                val edges = edgeDepths(full, raw)
+                val camera = TiltCamera(intensity = settings.intensity)
+                val eyeX = camera.maxEyeXFraction * geometry.maxLateral
+                val eyeY = camera.maxEyeYFraction * geometry.maxLateral
+                val dolly = camera.maxDollyFraction * geometry.maxMedial
+                val (slackX, slackY) = frameSlack(geometry, edges, screenW, screenH, eyeX, eyeY, dolly)
+                val zoom = overscanZoom(geometry, edges, screenW, screenH, eyeX, eyeY, dolly)
+                val cover = maxOf(screenW / geometry.width.toFloat(), screenH / geometry.height.toFloat())
+                FrameSpec(
+                    scene = scene,
+                    sourceW = geometry.width.toFloat(),
+                    sourceH = geometry.height.toFloat(),
+                    windowW = screenW / (cover * zoom),
+                    windowH = screenH / (cover * zoom),
+                    slackX = slackX,
+                    slackY = slackY,
+                    offsetX = settings.frameX.coerceIn(-slackX, slackX),
+                    offsetY = settings.frameY.coerceIn(-slackY, slackY),
+                )
+            }
+            runOnUiThread {
+                spec.onSuccess { framing = it }.onFailure { lastMessage = "Could not open the framing: ${it.message}" }
+            }
+        }
+    }
+
+    private fun applyFrame(scene: File, x: Float, y: Float) {
+        busyTitle = "Framing"
+        progress = "Fitting the scene to the new framing"
+        lastMessage = null
+        val bounds = windowManager.maximumWindowMetrics.bounds
+        thread {
+            val message = runCatching {
+                val settings = Scenes.settings(this, scene).copy(frameX = x, frameY = y)
+                Scenes.refit(this, scene, settings, minOf(bounds.width(), bounds.height()), maxOf(bounds.width(), bounds.height()))
+            }.fold(
+                { "Framing saved." + if (scene == current || scene == currentLock) " The wallpaper updates the next time it is shown." else "" },
+                { "Could not change the framing: ${it.message}" },
             )
             runOnUiThread {
                 progress = null
@@ -437,6 +505,10 @@ private fun App(
     onFocus: (File, Pair<Float, Float>?) -> Unit,
     onSubjectFocus: (File) -> Unit,
     onPreview: (File) -> Unit,
+    framing: FrameSpec?,
+    onFrame: (File) -> Unit,
+    onFrameApply: (File, Float, Float) -> Unit,
+    onFrameDismiss: () -> Unit,
     onCancel: () -> Unit,
     options: Scenes.Options,
     onOptions: (Scenes.Options) -> Unit,
@@ -511,6 +583,7 @@ private fun App(
                     onDepth = { intensity?.let { toAdjust = scene to it } },
                     onFocus = { toFocus = scene },
                     onPreview = { onPreview(scene) },
+                    onFrame = { onFrame(scene) },
                     onDelete = { toDelete = scene },
                 )
             }
@@ -530,6 +603,14 @@ private fun App(
                 }
             }
         }
+    }
+
+    framing?.let { spec ->
+        FrameDialog(
+            spec = spec,
+            onDismiss = onFrameDismiss,
+            onApply = { x, y -> onFrameApply(spec.scene, x, y) },
+        )
     }
 
     toFocus?.let { scene ->
@@ -599,6 +680,128 @@ private fun InstallCard(text: String, fraction: Float) {
             Text("$text (${(fraction * 100).toInt()}%)", style = MaterialTheme.typography.bodyMedium)
         }
     }
+}
+
+/**
+ * What the Frame editor needs, in source (photo) pixels: the photo, the window the screen
+ * shows of it (at the scene's overscan zoom), how far that window may move from the
+ * centre on each axis without showing the photo's edge (frameSlack), and where it is.
+ */
+data class FrameSpec(
+    val scene: File,
+    val sourceW: Float,
+    val sourceH: Float,
+    val windowW: Float,
+    val windowH: Float,
+    val slackX: Float,
+    val slackY: Float,
+    val offsetX: Float,
+    val offsetY: Float,
+)
+
+/**
+ * Drag the screen's window over the photo; a mock lock-screen clock shows where the
+ * clock will sit, so the subject can stay clear of it.
+ */
+@Composable
+private fun FrameDialog(spec: FrameSpec, onDismiss: () -> Unit, onApply: (Float, Float) -> Unit) {
+    val context = LocalContext.current
+    val photo by produceState<ImageBitmap?>(null, spec.scene) {
+        value = withContext(Dispatchers.IO) { loadThumbnail(context, spec.scene) }
+    }
+    var offset by remember { mutableStateOf(spec.offsetX to spec.offsetY) }
+    val canMove = spec.slackX > 0.5f || spec.slackY > 0.5f
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Frame") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    if (canMove) "Drag the frame to choose what the screen shows. The clock marks where the " +
+                        "lock-screen clock sits."
+                    else "This photo already fills the screen, with nothing to spare: there is no other framing.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                photo?.let { image ->
+                    BoxWithConstraints(
+                        Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(spec.sourceW / spec.sourceH)
+                            .clipToBounds(),
+                    ) {
+                        val scale = constraints.maxWidth / spec.sourceW  // view px per source px
+                        val density = LocalDensity.current
+                        val winW = spec.windowW * scale
+                        val winH = spec.windowH * scale
+                        val left = (spec.sourceW / 2 + offset.first - spec.windowW / 2) * scale
+                        val top = (spec.sourceH / 2 + offset.second - spec.windowH / 2) * scale
+                        Image(image, contentDescription = "Scene photo", modifier = Modifier.fillMaxSize())
+                        Canvas(
+                            Modifier
+                                .fillMaxSize()
+                                .pointerInput(spec) {
+                                    detectDragGestures { change, drag ->
+                                        change.consume()
+                                        offset = (offset.first + drag.x / scale).coerceIn(-spec.slackX, spec.slackX) to
+                                            (offset.second + drag.y / scale).coerceIn(-spec.slackY, spec.slackY)
+                                    }
+                                },
+                        ) {
+                            // Dim what the screen won't show.
+                            val dim = Color.Black.copy(alpha = 0.55f)
+                            drawRect(dim, size = androidx.compose.ui.geometry.Size(size.width, top.coerceAtLeast(0f)))
+                            drawRect(
+                                dim,
+                                topLeft = androidx.compose.ui.geometry.Offset(0f, top + winH),
+                                size = androidx.compose.ui.geometry.Size(size.width, (size.height - top - winH).coerceAtLeast(0f)),
+                            )
+                            drawRect(
+                                dim,
+                                topLeft = androidx.compose.ui.geometry.Offset(0f, top),
+                                size = androidx.compose.ui.geometry.Size(left.coerceAtLeast(0f), winH),
+                            )
+                            drawRect(
+                                dim,
+                                topLeft = androidx.compose.ui.geometry.Offset(left + winW, top),
+                                size = androidx.compose.ui.geometry.Size((size.width - left - winW).coerceAtLeast(0f), winH),
+                            )
+                            drawRect(
+                                Color.White,
+                                topLeft = androidx.compose.ui.geometry.Offset(left, top),
+                                size = androidx.compose.ui.geometry.Size(winW, winH),
+                                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx()),
+                            )
+                        }
+                        // The lock-screen clock, roughly where Pixel draws it: a large time
+                        // and the date below, in the upper fifth of the screen.
+                        with(density) {
+                            Column(
+                                Modifier
+                                    .offset(x = left.toDp(), y = (top + winH * 0.12f).toDp())
+                                    .size(width = winW.toDp(), height = (winH * 0.2f).toDp()),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Text(
+                                    "12:30",
+                                    color = Color.White,
+                                    fontSize = (winH * 0.075f).toSp(),
+                                    lineHeight = (winH * 0.08f).toSp(),
+                                )
+                                Text("Thu, 6 Nov", color = Color.White, fontSize = (winH * 0.022f).toSp())
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { onApply(offset.first, offset.second) }, enabled = canMove) { Text("Apply") } },
+        dismissButton = {
+            Row {
+                TextButton(onClick = { offset = 0f to 0f }, enabled = canMove) { Text("Centre") }
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+            }
+        },
+    )
 }
 
 @Composable
@@ -766,6 +969,7 @@ private fun SceneCard(
     onDepth: () -> Unit,
     onFocus: () -> Unit,
     onPreview: () -> Unit,
+    onFrame: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -815,6 +1019,11 @@ private fun SceneCard(
                         DropdownMenuItem(
                             text = { Text("Depth") },
                             onClick = { menu = false; onDepth() },
+                            enabled = intensity != null,
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Frame") },
+                            onClick = { menu = false; onFrame() },
                             enabled = intensity != null,
                         )
                         DropdownMenuItem(

@@ -65,6 +65,11 @@ JNIEXPORT jstring JNICALL Java_dev_spatialwallpaper_render_SplatRenderer_nativeS
     return err.empty() ? nullptr : env->NewStringUTF(err.c_str());
 }
 
+JNIEXPORT void JNICALL Java_dev_spatialwallpaper_render_SplatRenderer_nativeSetFrameOffset(
+    JNIEnv*, jclass, jlong handle, jfloat x, jfloat y) {
+    fromHandle(handle)->setFrameOffset(x, y);
+}
+
 JNIEXPORT void JNICALL Java_dev_spatialwallpaper_render_SplatRenderer_nativeSetDebugMode(
     JNIEnv*, jclass, jlong handle, jint mode) {
     fromHandle(handle)->setDebugMode(mode);
@@ -80,13 +85,15 @@ JNIEXPORT void JNICALL Java_dev_spatialwallpaper_render_SplatRenderer_nativeDest
 // Writes {total, kept, seconds} into statsOut; returns an error or null.
 JNIEXPORT jstring JNICALL Java_dev_spatialwallpaper_render_ScenePruner_nativePrune(
     JNIEnv* env, jclass, jstring in, jstring out, jint width, jint height, jfloat zoom, jfloat threshold,
-    jfloat focus, jfloatArray eyes, jfloatArray edges, jdoubleArray statsOut) {
+    jfloat focus, jfloat offsetX, jfloat offsetY, jfloatArray eyes, jfloatArray edges, jdoubleArray statsOut) {
     spatial::PruneParams params;
     params.width = width;
     params.height = height;
     params.zoom = zoom;
     params.threshold = threshold;
     params.focus = focus;
+    params.offsetX = offsetX;
+    params.offsetY = offsetY;
     const jsize ne = env->GetArrayLength(eyes) / 3;
     std::vector<float> e(size_t(ne) * 3);
     env->GetFloatArrayRegion(eyes, 0, ne * 3, e.data());

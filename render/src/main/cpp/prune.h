@@ -15,6 +15,8 @@ struct PruneParams {
     float zoom = 1.0f;     // overscan factor on the cover-fit focal length (SplatRenderer::draw)
     float threshold = 4.0f / 255.0f;  // keep splats whose alpha * T reaches this somewhere
     float focus = 0.0f;    // look-at depth (m) to frame and store; 0 = the header's
+    float offsetX = 0.0f;  // framing: view centre offset from the photo centre (source px)
+    float offsetY = 0.0f;
     std::vector<std::array<float, 3>> eyes;  // eye positions (m) to evaluate
     std::array<float, 3> edges{};  // edgeNearX, edgeNearY, edgeFarMax for the output header
 };

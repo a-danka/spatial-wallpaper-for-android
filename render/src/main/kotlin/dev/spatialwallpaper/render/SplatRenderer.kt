@@ -56,6 +56,9 @@ class SplatRenderer private constructor(private var handle: Long) : AutoCloseabl
     /** Cost probes: 0 normal, 1 cull every splat, 2 clamp quads to 1 px, 3 flat fragments. */
     fun setDebugMode(mode: Int) = nativeSetDebugMode(handle, mode)
 
+    /** Framing: the view's centre moved by (x, y) source pixels from the photo's centre. */
+    fun setFrameOffset(x: Float, y: Float) = nativeSetFrameOffset(handle, x, y)
+
     fun resize(surface: Surface) {
         nativeResize(handle, surface)?.let { error(it) }
     }
@@ -83,6 +86,7 @@ class SplatRenderer private constructor(private var handle: Long) : AutoCloseabl
         @JvmStatic private external fun nativeSceneInfo(handle: Long): FloatArray
         @JvmStatic private external fun nativeSetRenderScale(handle: Long, scale: Float): String?
         @JvmStatic private external fun nativeSetDebugMode(handle: Long, mode: Int)
+        @JvmStatic private external fun nativeSetFrameOffset(handle: Long, x: Float, y: Float)
         @JvmStatic private external fun nativeDestroy(handle: Long)
     }
 }

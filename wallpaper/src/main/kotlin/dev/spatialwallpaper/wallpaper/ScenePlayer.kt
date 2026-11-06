@@ -36,6 +36,8 @@ class ScenePlayer(private val context: Context, private val tag: String) : Senso
     private var surfaceWidth = 0
     private var surfaceHeight = 0
     @Volatile private var zoom = 1f
+    @Volatile private var frameX = 0f  // framing offset (source px), per scene
+    @Volatile private var frameY = 0f
     // Render scale while the eye moves; the frame where it settles renders at 1.0.
     // Full resolution in motion too unless the battery saver is on: at the detail-based
     // scale (0.41 on a 12 MP photo) the user saw distracting artefacts while tilting.
@@ -67,6 +69,7 @@ class ScenePlayer(private val context: Context, private val tag: String) : Senso
                     // Motion frames at most 30 per second, whatever the display rate.
                     if (frameTimeNanos - lastDrawNs >= MIN_MOTION_FRAME_NS) {
                         renderer.setRenderScale(motionScale)
+                        renderer.setFrameOffset(frameX, frameY)
                         renderer.draw(camera.eyeX, camera.eyeY, camera.eyeZ, zoom)
                         camera.markDrawn(sharp = false)
                         lastDrawNs = frameTimeNanos
@@ -78,6 +81,7 @@ class ScenePlayer(private val context: Context, private val tag: String) : Senso
                 FrameAction.SKIP -> true
                 FrameAction.FINAL -> {
                     renderer.setRenderScale(1f)
+                    renderer.setFrameOffset(frameX, frameY)
                     renderer.draw(camera.eyeX, camera.eyeY, camera.eyeZ, zoom)
                     camera.markDrawn(sharp = true)
                     finalFrames++
@@ -102,7 +106,10 @@ class ScenePlayer(private val context: Context, private val tag: String) : Senso
         sceneStamp = file.lastModified()
         geometry = null
         edges = null
-        camera.intensity = Scenes.settings(context, file).intensity
+        val settings = Scenes.settings(context, file)
+        camera.intensity = settings.intensity
+        frameX = settings.frameX
+        frameY = settings.frameY
         runCatching {
             val scene = readSceneGeometry(file)
             // A cropped scene has lost its border splats: use the depths stored before.
@@ -183,6 +190,8 @@ class ScenePlayer(private val context: Context, private val tag: String) : Senso
             maxEyeX = camera.maxEyeXFraction * scene.maxLateral,
             maxEyeY = camera.maxEyeYFraction * scene.maxLateral,
             maxDollyBack = camera.maxDollyFraction * scene.maxMedial,
+            offsetX = frameX,
+            offsetY = frameY,
         )
         zoom = z
         detailScale = renderScaleFor(scene, width, height, z)  // what pruning evaluates at

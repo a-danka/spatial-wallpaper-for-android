@@ -64,6 +64,9 @@ public:
 
     // Cost probes: 0 normal, 1 cull every splat, 2 clamp quads to 1 px, 3 flat fragments.
     void setDebugMode(int mode) { debugMode_ = mode; }
+    // Which part of the photo the screen shows: the view's centre moved by (x, y) source
+    // pixels from the photo's centre (a principal point shift; the user's framing).
+    void setFrameOffset(float x, float y) { frameOffset_[0] = x; frameOffset_[1] = y; }
     uint32_t width() const { return extent_.width; }
     uint32_t height() const { return extent_.height; }
 
@@ -127,6 +130,7 @@ private:
     bool haveTimestamps_ = false;
     uint64_t frames_ = 0;
     int debugMode_ = 0;
+    float frameOffset_[2] = {0.0f, 0.0f};
 };
 
 }  // namespace spatial

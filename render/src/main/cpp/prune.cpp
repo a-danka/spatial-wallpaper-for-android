@@ -168,7 +168,8 @@ PruneResult pruneScene(const std::string& in, const std::string& out, const Prun
         parallelFor(int((n + 4095) / 4096), [&](int block) {
             const uint32_t end = std::min<uint32_t>(n, uint32_t(block + 1) * 4096);
             for (uint32_t i = uint32_t(block) * 4096; i < end; ++i)
-                project(splats[i], view, f, 0.5f * float(w), 0.5f * float(h), w, h, proj[i]);
+                project(splats[i], view, f, 0.5f * float(w) - params.offsetX * f / header.focalPx,
+                        0.5f * float(h) - params.offsetY * f / header.focalPx, w, h, proj[i]);
         });
         // Bin into tiles, keeping file (back-to-front) order within each tile.
         std::fill(tileStart.begin(), tileStart.end(), 0);

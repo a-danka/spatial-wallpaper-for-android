@@ -114,7 +114,13 @@ object Scenes {
     val INTENSITY_RANGE = 0.25f..1f
 
     /** Per-scene choices, kept in <scene>.json next to it. focus null = SHARP's default. */
-    data class Settings(val intensity: Float = DEFAULT_INTENSITY, val focus: Float? = null)
+    data class Settings(
+        val intensity: Float = DEFAULT_INTENSITY,
+        val focus: Float? = null,
+        /** Framing: the view's centre offset from the photo's centre (source px). */
+        val frameX: Float = 0f,
+        val frameY: Float = 0f,
+    )
 
     fun settings(context: Context, scene: File): Settings {
         val file = settingsFile(context, scene)
@@ -124,6 +130,8 @@ object Scenes {
             Settings(
                 intensity = json.optDouble("intensity", DEFAULT_INTENSITY.toDouble()).toFloat().coerceIn(INTENSITY_RANGE),
                 focus = if (json.has("focus")) json.getDouble("focus").toFloat() else null,
+                frameX = json.optDouble("frame_x", 0.0).toFloat(),
+                frameY = json.optDouble("frame_y", 0.0).toFloat(),
             )
         }.getOrDefault(Settings())
     }
@@ -131,6 +139,7 @@ object Scenes {
     fun saveSettings(context: Context, scene: File, settings: Settings) {
         val json = org.json.JSONObject().put("intensity", settings.intensity.toDouble())
         settings.focus?.let { json.put("focus", it.toDouble()) }
+        json.put("frame_x", settings.frameX.toDouble()).put("frame_y", settings.frameY.toDouble())
         settingsFile(context, scene).writeText(json.toString(2))
     }
 
@@ -147,7 +156,10 @@ object Scenes {
      */
     fun refit(context: Context, scene: File, settings: Settings, screenWidth: Int, screenHeight: Int) {
         val full = fullOf(context, scene) ?: error("no unpruned copy of ${scene.name}")
-        ScenePrep.prepare(full, scene, screenWidth, screenHeight, intensity = settings.intensity, focus = settings.focus)
+        ScenePrep.prepare(
+            full, scene, screenWidth, screenHeight,
+            intensity = settings.intensity, focus = settings.focus, offsetX = settings.frameX, offsetY = settings.frameY,
+        )
         saveSettings(context, scene, settings)
     }
 

@@ -636,7 +636,14 @@ Header: version, generator ID and license tag, intrinsics, image size, focus ran
     - Used: `MaterialExpressiveTheme` with `MotionScheme.expressive()`, `LoadingIndicator` while creating a scene, `LinearWavyProgressIndicator` for the model install, the Cookie shape for the welcome icon, a "+" icon on the "New scene" FAB.
     - **`ButtonGroup` was dropped:** in beta02 it crashed measuring its overflow in the half-width scene cards (`ButtonGroupMeasurePolicy`: maxWidth < minWidth). The cards now have "Set" plus a ⋮ menu (Depth / Focus / Delete).
   - **Checked by the user on the Pixel 9:** icon, first-run screen, "New scene", the card menu.
-- **Still open:** the crop step with a lock-screen clock overlay; accessibility; large screens and foldables; moving to stable Material 3 1.5 when it ships.
+- **Framing with a lock-screen clock overlay (2026-11-06):**
+  - **Per-scene frame offset** (`Settings.frameX/frameY`, source px): which part of the photo the screen shows, instead of always the centre.
+  - The renderer shifts its principal point (`setFrameOffset`: cx = w/2 − offset·f/focalPx), and the on-device pruner applies the same shift, so the fitted scene keeps the right splats.
+  - `overscanZoom` takes the offset off that side's border margin. `frameSlack` gives the largest offset per axis that keeps the photo's edge hidden at the motion limits without extra zoom. A landscape photo on a portrait screen has plenty sideways, none vertically.
+  - The wallpaper's colour thumbnail uses the framed crop.
+  - **Editor:** "Frame" in the card menu. The photo is shown with everything outside the screen's window dimmed. The window can be dragged within the slack. A mock lock-screen clock (time and date, upper fifth) shows whether the subject would sit behind the clock. Apply refits; "Centre" resets.
+  - **Checked by the user on the Pixel 9:** the wallpaper shows the chosen part, with no edges while tilting.
+- **Still open:** accessibility; large screens and foldables; moving to stable Material 3 1.5 when it ships.
 
 ---
 

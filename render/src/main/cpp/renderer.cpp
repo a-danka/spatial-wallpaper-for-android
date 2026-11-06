@@ -605,8 +605,11 @@ FrameStats SplatRenderer::draw(float eyeX, float eyeY, float eyeZ, float zoom) {
     const float f = header_.focalPx * cover * zoom;
     pc.intrinsics[0] = f;
     pc.intrinsics[1] = f;
-    pc.intrinsics[2] = 0.5f * w;
-    pc.intrinsics[3] = 0.5f * h;
+    // Framing: source px (u - W/2 - offset) land at the screen centre (f / focalPx is
+    // framebuffer px per source px).
+    const float pxPerSource = f / header_.focalPx;
+    pc.intrinsics[2] = 0.5f * w - frameOffset_[0] * pxPerSource;
+    pc.intrinsics[3] = 0.5f * h - frameOffset_[1] * pxPerSource;
     pc.viewport[0] = w;
     pc.viewport[1] = h;
     pc.viewport[2] = 0.0f;  // eps2d: SHARP renders with no low-pass dilation

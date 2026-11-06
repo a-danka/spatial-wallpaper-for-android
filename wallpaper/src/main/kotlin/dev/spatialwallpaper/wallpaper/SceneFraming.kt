@@ -6,6 +6,7 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteOrder
 import java.nio.channels.FileChannel
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
@@ -73,20 +74,50 @@ fun overscanZoom(
     maxEyeX: Float,
     maxEyeY: Float,
     maxDollyBack: Float,
+    /** Framing: the view's centre offset from the photo's centre (source px). */
+    offsetX: Float = 0f,
+    offsetY: Float = 0f,
 ): Float {
     if (screenW <= 0 || screenH <= 0) return 1f
     val cover = max(screenW / scene.width.toFloat(), screenH / scene.height.toFloat())
-    fun axis(screen: Int, source: Int, near: Float, far: Float, maxEye: Float): Float {
-        val parallax = max(1f / near - 1f / scene.focus, 1f / scene.focus - 1f / far).coerceAtLeast(0f)
-        val shift = scene.focalPx * maxEye * parallax  // source px
-        val pullIn = near / (near + maxDollyBack)
+    fun axis(screen: Int, source: Int, near: Float, far: Float, maxEye: Float, offset: Float): Float {
         val visibleHalf = screen / (2f * cover)  // source px shown at zoom 1
-        val edge = (source / 2f) * pullIn - shift  // nearest the border can come to the centre
+        // An offset view centre has that much less margin towards one border.
+        val edge = borderMargin(scene, source, near, far, maxEye, maxDollyBack) - abs(offset)
         return if (edge <= 0f) 4f else visibleHalf / edge
     }
-    val zx = axis(screenW, scene.width, edges.xNear, edges.xFar, maxEyeX)
-    val zy = axis(screenH, scene.height, edges.yNear, edges.yFar, maxEyeY)
+    val zx = axis(screenW, scene.width, edges.xNear, edges.xFar, maxEyeX, offsetX)
+    val zy = axis(screenH, scene.height, edges.yNear, edges.yFar, maxEyeY, offsetY)
     return (max(zx, zy) * 1.01f).coerceIn(1f, 4f)
+}
+
+/** How close (source px) a border can come to the view's centre at the motion limits. */
+private fun borderMargin(scene: SceneGeometry, source: Int, near: Float, far: Float, maxEye: Float, maxDollyBack: Float): Float {
+    val parallax = max(1f / near - 1f / scene.focus, 1f / scene.focus - 1f / far).coerceAtLeast(0f)
+    val shift = scene.focalPx * maxEye * parallax  // source px
+    val pullIn = near / (near + maxDollyBack)
+    return (source / 2f) * pullIn - shift
+}
+
+/**
+ * The largest framing offset (source px, each axis) that needs no more zoom than 1: what
+ * the photo has beyond the screen's cover crop once the motion margin is taken off. A
+ * landscape photo on a portrait screen has a lot sideways, none vertically.
+ */
+fun frameSlack(
+    scene: SceneGeometry,
+    edges: EdgeDepths,
+    screenW: Int,
+    screenH: Int,
+    maxEyeX: Float,
+    maxEyeY: Float,
+    maxDollyBack: Float,
+): Pair<Float, Float> {
+    if (screenW <= 0 || screenH <= 0) return 0f to 0f
+    val cover = max(screenW / scene.width.toFloat(), screenH / scene.height.toFloat())
+    val x = borderMargin(scene, scene.width, edges.xNear, edges.xFar, maxEyeX, maxDollyBack) - screenW / (2f * cover)
+    val y = borderMargin(scene, scene.height, edges.yNear, edges.yFar, maxEyeY, maxDollyBack) - screenH / (2f * cover)
+    return max(0f, x) to max(0f, y)
 }
 
 /**
@@ -110,7 +141,14 @@ private const val GRID = 768f
  * every splat composited "over" in file order (back to front) into the cell its centre
  * projects to. Coarse, but enough for WallpaperColors.fromBitmap (Material You).
  */
-fun sceneThumbnail(file: File, scene: SceneGeometry, aspect: Float, cellsAcross: Int = 48): Bitmap {
+fun sceneThumbnail(
+    file: File,
+    scene: SceneGeometry,
+    aspect: Float,
+    cellsAcross: Int = 48,
+    offsetX: Float = 0f,  // framing, source px
+    offsetY: Float = 0f,
+): Bitmap {
     val cropW = min(scene.width.toFloat(), scene.height * aspect)
     val cropH = min(scene.height.toFloat(), scene.width / aspect)
     val w = cellsAcross
@@ -126,8 +164,8 @@ fun sceneThumbnail(file: File, scene: SceneGeometry, aspect: Float, cellsAcross:
             // Centre eye looks straight down +z, so the view is the identity.
             val u = scene.focalPx * buf.getFloat(o) / z + scene.width / 2f
             val v = scene.focalPx * buf.getFloat(o + 4) / z + scene.height / 2f
-            val cx = ((u - (scene.width - cropW) / 2f) / cropW * w).toInt()
-            val cy = ((v - (scene.height - cropH) / 2f) / cropH * h).toInt()
+            val cx = ((u - offsetX - (scene.width - cropW) / 2f) / cropW * w).toInt()
+            val cy = ((v - offsetY - (scene.height - cropH) / 2f) / cropH * h).toInt()
             if (cx !in 0 until w || cy !in 0 until h) continue
             val a = Half.toFloat(buf.getShort(o + 30)).coerceIn(0f, 1f)
             val c = 3 * (cy * w + cx)

@@ -32,15 +32,18 @@ object ScenePruner {
         threshold: Float = 4f / 255f,
         /** Look-at depth (m) to frame with and store in the output header; null = keep the input's. */
         focus: Float? = null,
+        /** Framing: the view's centre offset from the photo's centre (source px). */
+        offsetX: Float = 0f,
+        offsetY: Float = 0f,
     ): Result {
         val flat = FloatArray(eyes.size * 3).also { a -> eyes.forEachIndexed { i, e -> e.copyInto(a, 3 * i, 0, 3) } }
         val stats = DoubleArray(3)
-        nativePrune(input.path, output.path, width, height, zoom, threshold, focus ?: 0f, flat, edges, stats)?.let { error(it) }
+        nativePrune(input.path, output.path, width, height, zoom, threshold, focus ?: 0f, offsetX, offsetY, flat, edges, stats)?.let { error(it) }
         return Result(stats[0].toInt(), stats[1].toInt(), stats[2])
     }
 
     @JvmStatic private external fun nativePrune(
         input: String, output: String, width: Int, height: Int, zoom: Float, threshold: Float, focus: Float,
-        eyes: FloatArray, edges: FloatArray, statsOut: DoubleArray,
+        offsetX: Float, offsetY: Float, eyes: FloatArray, edges: FloatArray, statsOut: DoubleArray,
     ): String?
 }

@@ -32,6 +32,9 @@ object ScenePrep {
         intensity: Float = Scenes.DEFAULT_INTENSITY,
         /** Look-at depth (m), the point that stays still; null = SHARP's default from the header. */
         focus: Float? = null,
+        /** Framing: the view's centre offset from the photo's centre (source px). */
+        offsetX: Float = 0f,
+        offsetY: Float = 0f,
     ): ScenePruner.Result {
         val scene = readSceneGeometry(full).let { if (focus != null) it.copy(focus = focus) else it }
         val edges = edgeDepths(full, scene)
@@ -39,7 +42,7 @@ object ScenePrep {
         val eyeX = camera.maxEyeXFraction * scene.maxLateral
         val eyeY = camera.maxEyeYFraction * scene.maxLateral
         val dolly = camera.maxDollyFraction * scene.maxMedial
-        val zoom = overscanZoom(scene, edges, screenWidth, screenHeight, eyeX, eyeY, dolly)
+        val zoom = overscanZoom(scene, edges, screenWidth, screenHeight, eyeX, eyeY, dolly, offsetX, offsetY)
         val scale = evalScale ?: renderScaleFor(scene, screenWidth, screenHeight, zoom)
         // As SplatRenderer sizes its offscreen target.
         val width = maxOf(1, (screenWidth * scale + 0.5f).toInt())
@@ -58,6 +61,8 @@ object ScenePrep {
             edges = floatArrayOf(edges.xNear, edges.yNear, maxOf(edges.xFar, edges.yFar)),
             threshold = threshold,
             focus = focus,
+            offsetX = offsetX,
+            offsetY = offsetY,
         )
         Log.i(TAG, "${full.name}: ${result.kept}/${result.total} splats kept at ${width}x$height, " +
             "zoom %.3f, %d eyes, %.1f s".format(zoom, eyes.size, result.seconds))

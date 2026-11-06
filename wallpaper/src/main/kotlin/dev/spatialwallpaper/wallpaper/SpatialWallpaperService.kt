@@ -113,7 +113,8 @@ class SpatialWallpaperService : WallpaperService() {
             val aspect = width / height.toFloat()
             Thread {
                 runCatching {
-                    val thumbnail = sceneThumbnail(file, scene, aspect)
+                    val settings = Scenes.settings(this@SpatialWallpaperService, file)
+                    val thumbnail = sceneThumbnail(file, scene, aspect, offsetX = settings.frameX, offsetY = settings.frameY)
                     colors = WallpaperColors.fromBitmap(thumbnail)
                     thumbnail.recycle()
                     notifyColorsChanged()
