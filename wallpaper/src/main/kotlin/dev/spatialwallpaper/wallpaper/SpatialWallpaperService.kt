@@ -1,9 +1,15 @@
 package dev.spatialwallpaper.wallpaper
 
+import android.app.KeyguardManager
 import android.app.WallpaperColors
 import android.app.WallpaperManager
 import android.app.wallpaper.WallpaperDescription
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.hardware.SensorManager
+import android.os.PowerManager
 import android.service.wallpaper.WallpaperService
 import android.util.Log
 import android.view.SurfaceHolder
@@ -53,6 +59,11 @@ class SpatialWallpaperService : WallpaperService() {
                 Log.i(TAG, "pending scene committed for flags $wallpaperFlags")
             }
             player.onFraming = { scene, file, width, height -> updateColors(scene, file, width, height) }
+            registerReceiver(lockEvents, IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_USER_PRESENT)
+            })
             player.setScene(chosenScene(), null)
         }
 
@@ -69,10 +80,35 @@ class SpatialWallpaperService : WallpaperService() {
 
         override fun onSurfaceRedrawNeeded(holder: SurfaceHolder) = player.redraw()
 
+        // What the system says, and what we act on. A lock-screen-only engine has been seen
+        // told "visible" while the phone was unlocked and an app was in front (its window
+        // marked visible but its surface not shown), e.g. while a generation loaded its
+        // models; it then rendered unseen, costing battery and stuttering the app's preview.
+        // So such an engine also needs the keyguard up, re-checked on screen and unlock events.
+        private var systemVisible = false
+        private var shown = false
+        private val keyguard = getSystemService(KeyguardManager::class.java)
+        private val power = getSystemService(PowerManager::class.java)
+        private val lockEvents = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) = updateShown("${intent.action?.substringAfterLast('.')}")
+        }
+
+        private fun updateShown(reason: String) {
+            val lockScreenUp = keyguard.isKeyguardLocked && power.isInteractive
+            val show = systemVisible && (isPreview || !isLockOnly() || lockScreenUp)
+            if (show == shown) return
+            if (systemVisible && !show) Log.i(TAG, "engine ${id()}: not rendering, the lock screen isn't up ($reason)")
+            shown = show
+            if (show) followChosenScene()
+            player.setVisible(show)
+        }
+
+        private fun id() = System.identityHashCode(this).toString(16)
+
         override fun onVisibilityChanged(visible: Boolean) {
-            Log.i(TAG, "visible $visible (flags $wallpaperFlags${if (isPreview) ", preview" else ""})")
-            if (visible) followChosenScene()
-            player.setVisible(visible)
+            Log.i(TAG, "engine ${id()}: visible $visible (flags $wallpaperFlags${if (isPreview) ", preview" else ""})")
+            systemVisible = visible
+            updateShown("visibility")
         }
 
         /** Home-screen paging: xOffset runs 0..1 across the launcher's pages. */
@@ -99,12 +135,14 @@ class SpatialWallpaperService : WallpaperService() {
         /** Home / lock assignment changed (e.g. the other screen got another wallpaper). */
         override fun onWallpaperFlagsChanged(which: Int) {
             super.onWallpaperFlagsChanged(which)
-            if (isVisible) followChosenScene()
+            if (shown) followChosenScene()
+            updateShown("flags")  // home + lock now, or lock only
         }
 
         override fun onSurfaceDestroyed(holder: SurfaceHolder) = player.surfaceDestroyed()
 
         override fun onDestroy() {
+            runCatching { unregisterReceiver(lockEvents) }
             player.quit()
             super.onDestroy()
         }

@@ -224,6 +224,7 @@ class ScenePlayer(private val context: Context, private val tag: String) : Senso
             camera.recentre()
             if (motionEnabled) sensors.registerListener(this, rotation, SensorManager.SENSOR_DELAY_GAME)
             visibleSinceMs = SystemClock.elapsedRealtime()
+            gpuMs.clear()  // per visible session, so a report never spans hidden time
             render.requestFrames()
         } else {
             sensors.unregisterListener(this)
