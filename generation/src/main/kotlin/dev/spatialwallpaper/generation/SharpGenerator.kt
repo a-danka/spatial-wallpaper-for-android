@@ -26,21 +26,56 @@ import org.json.JSONObject
 class SharpGenerator(
     private val bundle: File,
     private val gpuCache: File,
-    private val status: (String) -> Unit = {},
+    var status: (String) -> Unit = {},
     /** GPU arithmetic precision: "fp16" (default, fast) or "fp32". */
     private val gpuPrecision: String = "fp16",
     /** If set, intermediate tensors are written here as raw little-endian float32. */
     private val dumpDir: File? = null,
     /** Polled between steps, patches and tail windows; true stops with a CancellationException. */
-    private val cancelled: () -> Boolean = { false },
+    var cancelled: () -> Boolean = { false },
     /** Patch layout: SHARP's overlapping 35 patches, or the faster 21 (own decoder stage). */
     private val layout: PatchLayout = PatchLayout.OVERLAP,
+    /** Kept for several photos ([prewarm], [close]) instead of freeing everything after one. */
+    private val reusable: Boolean = false,
 ) {
     private val env = Environment.create()
-    private val timings = JSONObject()
+    private var timings = JSONObject()
+
+    // patch_vit loaded ahead for the next photo ([prewarm]): its load (about 8 s) is the
+    // only one on the critical path; every later stage loads during the patch runs.
+    private var warmPatchVit: Stage? = null
+    private var warmLoader: Thread? = null
+
+    /**
+     * Starts loading patch_vit in the background for the next [generate] (e.g. while the
+     * previous scene is fitted). Call [close] when no more photos come.
+     */
+    @Synchronized
+    fun prewarm() {
+        check(reusable) { "prewarm needs a reusable generator" }
+        if (warmPatchVit != null || warmLoader != null) return
+        warmLoader = Thread({
+            val stage = runCatching { Stage("patch_vit", report = false) }.getOrNull()
+            synchronized(this) { warmPatchVit = stage }
+        }, "patch-vit-prewarm").apply { start() }
+    }
+
+    /** The prewarmed patch_vit (waiting for its load to finish), or null. */
+    private fun takeWarm(): Stage? {
+        val loader = synchronized(this) { warmLoader.also { warmLoader = null } } ?: return null
+        loader.join()
+        return synchronized(this) { warmPatchVit.also { warmPatchVit = null } }
+    }
+
+    /** Frees a prewarmed stage and the LiteRT environment. */
+    fun close() {
+        takeWarm()?.close()
+        env.close()
+    }
 
     /** Generates a scene for `photo`; returns per-step seconds and scene statistics. */
     fun generate(photo: Photo, out: File): JSONObject {
+        timings = JSONObject()
         val total = SystemClock.elapsedRealtimeNanos()
         val image01 = step("preprocess") { resizeToModel(photo) }
         dump("image01", image01)
@@ -51,7 +86,9 @@ class SharpGenerator(
         val patchEnc = FloatArray(layout.patches * Sharp.TOKENS)
         val patchLat0 = FloatArray(layout.full * Sharp.TOKENS)
         val patchLat1 = FloatArray(layout.full * Sharp.TOKENS)
-        val patchVit = Stage("patch_vit")
+        val warmStart = SystemClock.elapsedRealtimeNanos()
+        val patchVit = takeWarm()?.also { timings.put("load_patch_vit", seconds(warmStart)).put("patch_vit_prewarmed", true) }
+            ?: Stage("patch_vit")
         // The 35 patch runs keep the GPU busy for ~19 s while the CPU mostly waits: load
         // every later stage meanwhile (after patch_vit, so two ViT loads never overlap).
         val prefetch = Prefetch(listOf(
@@ -62,7 +99,7 @@ class SharpGenerator(
             return generateWith(photo, out, total, image01, pyramid, patchVit, prefetch, patchEnc, patchLat0, patchLat1)
         } finally {
             prefetch.close()
-            env.close()
+            if (!reusable) env.close()
         }
     }
 
@@ -273,7 +310,7 @@ class SharpGenerator(
     private fun seconds(startNs: Long) = (SystemClock.elapsedRealtimeNanos() - startNs) / 1e9
 
     /** One compiled stage with its buffers, addressed by signature name. */
-    private inner class Stage(val name: String, gpu: Boolean = true) : AutoCloseable {
+    private inner class Stage(val name: String, gpu: Boolean = true, report: Boolean = true) : AutoCloseable {
         private val model: CompiledModel
         private val inputs = LinkedHashMap<String, TensorBuffer>()
         private val outputs = LinkedHashMap<String, TensorBuffer>()
@@ -296,10 +333,10 @@ class SharpGenerator(
                     serializeExternalTensors = true,
                 )
             }
-            status("$name: loading")
+            if (report) status("$name: loading")
             val t = SystemClock.elapsedRealtimeNanos()
             model = CompiledModel.create(file.absolutePath, options, env)
-            synchronized(timings) { timings.put("load_$name", seconds(t)) }
+            if (report) synchronized(timings) { timings.put("load_$name", seconds(t)) }
         }
 
         fun input(i: Int): TensorBuffer = inputs.getOrPut("args_$i") { model.createInputBuffer("args_$i") }

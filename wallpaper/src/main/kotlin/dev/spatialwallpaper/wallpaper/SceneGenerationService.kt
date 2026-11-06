@@ -74,6 +74,7 @@ class SceneGenerationService : Service() {
             .build()
         startForeground(ID, notification("Starting"), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING)
         if (running) return START_NOT_STICKY  // one photo at a time
+        main.removeCallbacks(endWarm)  // a photo within the warm period: keep this process
         running = true
         cancelRequested = false
         currentJob = photo.nameWithoutExtension
@@ -89,6 +90,7 @@ class SceneGenerationService : Service() {
             val screenW = intent.getIntExtra(EXTRA_SCREEN_WIDTH, 1080)
             val screenH = intent.getIntExtra(EXTRA_SCREEN_HEIGHT, 2424)
             val booster = AdpfBooster(this, Process.myTid())
+            var succeeded = false
             val start = SystemClock.elapsedRealtime()
             try {
                 booster.start()
@@ -97,11 +99,16 @@ class SceneGenerationService : Service() {
                     manager.notify(ID, notification(text))
                     broadcast(Intent(ACTION_PROGRESS).putExtra(EXTRA_TEXT, text))
                 }
-                val result = SharpGenerator(
-                    Scenes.bundleDir(this), Scenes.gpuCache(this), status,
-                    cancelled = { cancelRequested },
-                ).generate(loadPhoto(photo), full)
+                // One generator per process, kept for the next photo (see endWarm).
+                val sharp = generator ?: SharpGenerator(Scenes.bundleDir(this), Scenes.gpuCache(this), reusable = true)
+                    .also { generator = it }
+                sharp.status = status
+                sharp.cancelled = { cancelRequested }
+                val result = sharp.generate(loadPhoto(photo), full)
                 if (cancelRequested) throw java.util.concurrent.CancellationException("generation cancelled")
+                // Load patch_vit for a next photo now, while the CPU does the rest (~15 s).
+                sharp.status = {}
+                sharp.prewarm()
                 status("Finding the subject")
                 val focus = SubjectFocus.focusOf(this, photo, full)
                 status("Choosing the depth for this photo")
@@ -123,6 +130,7 @@ class SceneGenerationService : Service() {
                         .putExtra(EXTRA_TEXT, "Done in %.0f s".format(seconds))
                         .putExtra(EXTRA_SCENE, scene.path),
                 )
+                succeeded = true
             } catch (t: Throwable) {
                 val wasCancelled = t is java.util.concurrent.CancellationException
                 if (wasCancelled) Log.i(TAG, "generation cancelled") else Log.e(TAG, "generation failed", t)
@@ -136,17 +144,44 @@ class SceneGenerationService : Service() {
             } finally {
                 booster.stop()
                 wakeLock.release()
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
-                // Exit so the GPU and Java memory of the models is really returned.
-                SystemClock.sleep(300)
-                Process.killProcess(Process.myPid())
+                if (succeeded) {
+                    // Stay ready for another photo for a minute: patch_vit is loading or loaded.
+                    // Still a foreground service meanwhile, so the process isn't frozen and
+                    // endWarm runs on time.
+                    manager.notify(ID, Notification.Builder(this, CHANNEL)
+                        .setContentTitle("Spatial scene created")
+                        .setContentText("Ready for another photo for a minute")
+                        .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                        .setContentIntent(open)
+                        .build())
+                    running = false
+                    main.postDelayed(endWarm, KEEP_WARM_MS)
+                } else {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                    // Exit so the GPU and Java memory of the models is really returned.
+                    SystemClock.sleep(300)
+                    Process.killProcess(Process.myPid())
+                }
             }
         }
         return START_NOT_STICKY
     }
 
     private fun broadcast(intent: Intent) = sendBroadcast(intent.setPackage(packageName))
+
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+
+    /** End of the warm period: free the models and end this process. */
+    private val endWarm = Runnable {
+        if (running) return@Runnable
+        Log.i(TAG, "no further photo: freeing the models")
+        generator?.close()
+        generator = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+        Process.killProcess(Process.myPid())
+    }
 
     companion object {
         const val TAG = "SpatialGeneration"
@@ -163,6 +198,9 @@ class SceneGenerationService : Service() {
         @Volatile private var running = false
         @Volatile private var cancelRequested = false
         @Volatile private var currentJob: String? = null  // the photo's base name, for cleanup
+        /** How long the process stays ready (patch_vit loaded) for another photo. */
+        private const val KEEP_WARM_MS = 60_000L
+        @Volatile private var generator: SharpGenerator? = null
 
         fun cancel(context: Context) {
             context.startService(Intent(context, SceneGenerationService::class.java).setAction(ACTION_CANCEL))
