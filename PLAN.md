@@ -694,6 +694,28 @@ Kotlin, Coroutines/Flow, Hilt, Gradle version catalog. `targetSdk 36`, `compileS
     Writes a JSON report and exits non-zero on failure.
   - **Today: PASS** (LPIPS 0.003 centre, 0.010–0.018 moved; 33.4 s).
   - **Replaying the morning's broken fp16 build** (the LayerNorm overflow) **fails 11 of 12 checks**: near depth off 40%, LPIPS 0.40–0.54 at the moved eyes, 54.7 s. Its centre view alone scored 0.023, a narrow fail: flat depth looks right head-on. The off-centre eyes are what catch geometry errors.
+- **Spike: crop focal length and auto-depth (2026-11-06)** [scratchpad scripts on the user's 4 app scenes plus the teaser; numbers only; `FOCAL=` override added to `tools/bench/generate.sh`]:
+  - **Crop focal, measured.** A 50% centre crop of a Pixel 9 photo was made with its EXIF kept, as a crop that preserves metadata would. SHARP's rule then gives f = 1416 px instead of the true 2833 px. Three scenes were generated on the phone: the full photo, the crop with the default f, and the crop with `FOCAL=2832.7`. Each was compared with the full scene over the crop's window.
+    - **SHARP's depth does not depend on f.** Both crop scenes have the same depth map: scale-invariant log RMSE 0.154 against the full scene, and relief 7.9 against 8.9 for the full scene. The centre views are the same too (LPIPS 0.037 for both). f only sets the lateral scale of the unprojection, and the renderer uses the same f. **So a wrong f is a wrong parallax strength:** the pixel shift for an eye move is f·Δ/z. A 50% crop moves half as much, as if the Depth slider were at half.
+    - **Moved views (±½ L) against the full scene:** LPIPS 0.376 (worst 0.441) with the default f, 0.199 (worst 0.244) with the corrected f. The correction halves the error. The remaining 0.2 is SHARP predicting from less context, not the focal length.
+    - **Detection is possible.** In the synthetic crop, `PixelXDimension`/`PixelYDimension` keep the original size (3072×4080 against an actual 1536×2040). A mismatch means a crop, and f_px = f35 × original diagonal / 43.27. **Not yet verified:** whether a real Google Photos crop keeps or rewrites these tags. One cropped photo from the user settles it.
+  - **Auto-depth, measured.** Each unpruned scene was rendered with white splats from the four extreme tilt corners at Depth 0.25–1.0. Holes are the pixels with coverage below 0.9 in the central 80% of the portrait screen window.
+    - **Holes are rare:** at most 1.1% even at Depth 1.0. SHARP fills disocclusions with stretched splats rather than leaving holes, so holes are a weak proxy for "looks bad".
+    - **They still vary per photo, and they ranked the user's own choices correctly.** Worst corner at Depth 0.5:
+
+      | Scene | Holes at Depth 0.5 (worst corner) | Depth the user chose |
+      |---|---|---|
+      | 2928 | 0.31% | 0.25 |
+      | 8036 | 0.28% | 0.25 |
+      | 1273 | 0.09% | 0.35 |
+      | 2091 | 0.08% | 0.40 |
+      | Teaser | 0.00% (holes start at 1.0) | — |
+
+      The ordering matches on all 4, but n = 4 is thin evidence. The user chose below the 0.5 default every time.
+    - **Takeaways:**
+      - The default Depth should drop to about 0.3.
+      - A per-scene auto value, from the depth at which worst-corner holes cross a threshold, is promising. The threshold needs more photos with a chosen Depth to calibrate; at 0.1% it gives the right order but values about 0.15 too high.
+      - Because a wrong f is a parallax scale, a hole-based auto-depth also partly compensates for a wrong focal length. That makes a learned focal estimator for photos without EXIF low priority.
 - **Per-stage numerical tests** (depth, Gaussian params, final renders) of the device output vs golden: PSNR, LPIPS, DISTS (the metrics SHARP reports).
 - **Test set** of about 200 photos: portraits, pets, food/macro, landscapes and sky, indoor, night, thin structures (hair, fences, leaves), reflections and glass, and images without EXIF (screenshots, downloads).
 - **Side-by-side** with iPhone (iOS 26) Spatial Scenes on the same photos, via screen recordings with matched tilt, plus Pixel Cinematic. Run a blind preference study.
