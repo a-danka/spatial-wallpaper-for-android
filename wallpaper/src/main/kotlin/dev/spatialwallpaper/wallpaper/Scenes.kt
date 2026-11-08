@@ -163,12 +163,17 @@ object Scenes {
 
     /** Fraction of SHARP's motion budget reached at full tilt (TiltCamera). */
     const val DEFAULT_INTENSITY = 0.3f
+    /** Tilt (radians) for full motion, and the Motion tool's range (about 11 to 34 degrees). */
+    const val DEFAULT_FULL_TILT = 0.35f
+    val FULL_TILT_RANGE = 0.2f..0.6f
     val INTENSITY_RANGE = 0.25f..1f
 
     /** Per-scene choices, kept in <scene>.json next to it. focus null = SHARP's default. */
     data class Settings(
         val intensity: Float = DEFAULT_INTENSITY,
         val focus: Float? = null,
+        /** Tilt (radians) for full motion: smaller = the scene moves with less tilt (Motion tool). */
+        val fullTilt: Float = DEFAULT_FULL_TILT,
         /** Framing: the view's centre offset from the photo's centre (source px). */
         val frameX: Float = 0f,
         val frameY: Float = 0f,
@@ -230,6 +235,7 @@ object Scenes {
             Settings(
                 intensity = json.optDouble("intensity", DEFAULT_INTENSITY.toDouble()).toFloat().coerceIn(INTENSITY_RANGE),
                 focus = if (json.has("focus")) json.getDouble("focus").toFloat() else null,
+                fullTilt = json.optDouble("full_tilt", DEFAULT_FULL_TILT.toDouble()).toFloat().coerceIn(FULL_TILT_RANGE),
                 frameX = json.optDouble("frame_x", 0.0).toFloat(),
                 frameY = json.optDouble("frame_y", 0.0).toFloat(),
                 fitW = json.optInt("fit_w", 0),
@@ -245,6 +251,7 @@ object Scenes {
         val json = org.json.JSONObject().put("intensity", settings.intensity.toDouble())
         settings.focus?.let { json.put("focus", it.toDouble()) }
         json.put("frame_x", settings.frameX.toDouble()).put("frame_y", settings.frameY.toDouble())
+        json.put("full_tilt", settings.fullTilt.toDouble())
         json.put("fit_w", settings.fitW).put("fit_h", settings.fitH)
         settings.autoIntensity?.let { json.put("auto_intensity", it.toDouble()) }
         settings.holes?.let { h -> json.put("holes", org.json.JSONArray(h.map { it.toDouble() })) }
@@ -299,11 +306,19 @@ object Scenes {
         val steadyHands: Boolean = false,
         /** Left-right motion flipped (some prefer the scene to move with the tilt). */
         val reverseX: Boolean = false,
-    )
+        /** How fast the scene settles back to centre where the phone is held: 0 quick, 1 normal, 2 slow. */
+        val recentre: Int = 1,
+    ) {
+        /** Seconds for the camera's reference attitude to follow the phone. */
+        val recentreSeconds: Float get() = when (recentre) { 0 -> 1.5f; 2 -> 6f; else -> 3f }
+    }
 
     fun options(context: Context): Options {
         val p = prefs(context)
-        return Options(p.getBoolean("battery_saver", false), p.getBoolean("steady_hands", false), p.getBoolean("reverse_x", false))
+        return Options(
+            p.getBoolean("battery_saver", false), p.getBoolean("steady_hands", false), p.getBoolean("reverse_x", false),
+            p.getInt("recentre", 1).coerceIn(0, 2),
+        )
     }
 
     fun setOptions(context: Context, options: Options) {
@@ -311,6 +326,7 @@ object Scenes {
             .putBoolean("battery_saver", options.batterySaver)
             .putBoolean("steady_hands", options.steadyHands)
             .putBoolean("reverse_x", options.reverseX)
+            .putInt("recentre", options.recentre)
             .commit()
     }
 

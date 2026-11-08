@@ -272,10 +272,10 @@ class TiltCamera(
     private val pageAmount: Float = 0.25f,
     /** Fraction of SHARP's maximum medial offset the eye moves back at full launcher zoom. */
     private val dollyAmount: Float = 0.25f,
-    /** Tilt (radians) that maps to full offset. */
-    private val fullTilt: Float = 0.35f,
-    /** Seconds for the reference attitude to catch up with the phone. */
-    private val recentreSeconds: Float = 3f,
+    /** Tilt (radians) that maps to full offset (per scene: Scenes.Settings.fullTilt). */
+    var fullTilt: Float = Scenes.DEFAULT_FULL_TILT,
+    /** Seconds for the reference attitude to catch up with the phone (app option). */
+    var recentreSeconds: Float = 3f,
     /** Spring angular frequency (1/s). */
     private val stiffness: Float = 12f,
 ) {

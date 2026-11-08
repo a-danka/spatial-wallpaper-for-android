@@ -130,12 +130,19 @@ class SceneGenerationService : Service() {
                 status("Finding the subject")
                 val focus = SubjectFocus.focusOf(this, photo, full)
                 status("Choosing the depth for this photo")
+                // The framing chosen before generation (FramingScreen), in source px.
+                val frameX = intent.getFloatExtra(EXTRA_FRAME_X, 0f)
+                val frameY = intent.getFloatExtra(EXTRA_FRAME_Y, 0f)
                 val settings = Scenes.withAutoDepth(
-                    full, Scenes.Settings(focus = focus, fitW = screenW, fitH = screenH), screenW, screenH, apply = true,
+                    full, Scenes.Settings(focus = focus, frameX = frameX, frameY = frameY, fitW = screenW, fitH = screenH),
+                    screenW, screenH, apply = true,
                 )
                 Scenes.saveSettings(this, scene, settings)
                 status("Fitting the scene to this screen")
-                val fit = ScenePrep.prepare(full, scene, screenW, screenH, intensity = settings.intensity, focus = focus)
+                val fit = ScenePrep.prepare(
+                    full, scene, screenW, screenH, intensity = settings.intensity, focus = focus,
+                    offsetX = settings.frameX, offsetY = settings.frameY,
+                )
                 result.put("subject_focus", focus?.toDouble() ?: org.json.JSONObject.NULL)
                 result.put("auto_depth", org.json.JSONObject().put("depth", settings.intensity.toDouble())
                     .put("holes", org.json.JSONArray(settings.holes.orEmpty().map { it.toDouble() })))
@@ -210,6 +217,8 @@ class SceneGenerationService : Service() {
         const val EXTRA_PHOTO = "photo"
         const val EXTRA_SCREEN_WIDTH = "screen_width"
         const val EXTRA_SCREEN_HEIGHT = "screen_height"
+        const val EXTRA_FRAME_X = "frame_x"
+        const val EXTRA_FRAME_Y = "frame_y"
         const val EXTRA_TEXT = "text"
         const val EXTRA_SCENE = "scene"
         const val EXTRA_FAILED = "failed"
@@ -227,9 +236,11 @@ class SceneGenerationService : Service() {
         }
 
         /** Generates a scene for `photo`, fitted to a portrait screen of this size (px). */
-        fun start(context: Context, photo: File, screenWidth: Int, screenHeight: Int) {
+        fun start(context: Context, photo: File, screenWidth: Int, screenHeight: Int, frameX: Float = 0f, frameY: Float = 0f) {
             context.startForegroundService(
                 Intent(context, SceneGenerationService::class.java)
+                    .putExtra(EXTRA_FRAME_X, frameX)
+                    .putExtra(EXTRA_FRAME_Y, frameY)
                     .putExtra(EXTRA_PHOTO, photo.path)
                     .putExtra(EXTRA_SCREEN_WIDTH, screenWidth)
                     .putExtra(EXTRA_SCREEN_HEIGHT, screenHeight),

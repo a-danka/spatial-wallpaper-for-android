@@ -342,7 +342,7 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
         )
     }
 
-    private enum class Tool { FOCUS, DEPTH, FRAME }
+    private enum class Tool { FOCUS, DEPTH, MOTION, FRAME }
 
     /** What the Frame tool overlays: the lock screen's clock (small or large), or the home screen. */
     private enum class FrameView { LOCK, LOCK_LARGE, HOME }
@@ -733,6 +733,7 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
                             when (tool) {
                                 Tool.FOCUS -> FocusPanel()
                                 Tool.DEPTH -> DepthPanel()
+                                Tool.MOTION -> MotionPanel()
                                 Tool.FRAME -> FramePanel()
                                 null -> Unit
                             }
@@ -753,6 +754,7 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
                         }
                         ToolButton("Focus", R.drawable.ic_focus, tool == Tool.FOCUS, editable) { pick(Tool.FOCUS) }
                         ToolButton("Depth", R.drawable.ic_depth, tool == Tool.DEPTH, editable) { pick(Tool.DEPTH) }
+                        ToolButton("Motion", R.drawable.ic_motion, tool == Tool.MOTION, true) { pick(Tool.MOTION) }
                         ToolButton("Frame", R.drawable.ic_frame, tool == Tool.FRAME, editable) { pick(Tool.FRAME) }
                     }
                     Spacer(Modifier.weight(1f))
@@ -877,6 +879,40 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
         )
+    }
+
+    /** Motion: how far to tilt the phone for the scene's full movement (UX_DESIGN_SPEC.md §6.4). */
+    @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+    @Composable
+    private fun MotionPanel() {
+        val haptics = LocalHapticFeedback.current
+        // The slider runs from "more tilt" to "less tilt": reversed full-tilt angle, so right = livelier.
+        val range = Scenes.FULL_TILT_RANGE
+        val position = (range.endInclusive - settings.fullTilt) / (range.endInclusive - range.start)
+        Text("Motion", style = MaterialTheme.typography.titleMediumEmphasized)
+        Text(
+            "How much you tilt the phone to see the scene's full movement. Try it by tilting now.",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        Slider(
+            value = position,
+            onValueChange = { p ->
+                val tilt = range.endInclusive - p * (range.endInclusive - range.start)
+                if (abs(tilt - settings.fullTilt) > 0.02f) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                update(settings.copy(fullTilt = tilt))
+            },
+            steps = 7,
+            modifier = Modifier.semantics {
+                contentDescription = "Tilt needed for full motion: ${Math.toDegrees(settings.fullTilt.toDouble()).toInt()} degrees"
+            },
+        )
+        Row {
+            Text("More tilt", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+            Text("Less tilt", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (abs(settings.fullTilt - Scenes.DEFAULT_FULL_TILT) > 0.01f) {
+            TextButton(onClick = { update(settings.copy(fullTilt = Scenes.DEFAULT_FULL_TILT)) }) { Text("Reset") }
+        }
     }
 
     @OptIn(ExperimentalMaterial3ExpressiveApi::class)

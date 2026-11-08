@@ -28,6 +28,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.SegmentedButton
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.text.withStyle
@@ -234,6 +237,11 @@ class MainActivity : ComponentActivity() {
                         onInstall = ::installModel,
                         onDone = { Scenes.setOnboarded(this); onboarded = true },
                     )
+                    framing != null -> FramingScreen(
+                        photo = framing!!,
+                        onCreate = { x, y -> framing?.let { generateFrom(it, x, y) }; framing = null },
+                        onCancel = { framing?.delete(); framing = null },
+                    )
                     showSettings -> SettingsScreen(
                         options = options,
                         onOptions = { Scenes.setOptions(this, it); options = it },
@@ -241,6 +249,8 @@ class MainActivity : ComponentActivity() {
                         installing = installing,
                         busy = progress != null,
                         onInstall = ::installModel,
+                        onRemoveModel = ::removeModel,
+                        onShowIntro = { showSettings = false; onboarded = false },
                         onBack = { showSettings = false },
                     )
                     else -> LibraryAndEditor(
@@ -389,9 +399,10 @@ class MainActivity : ComponentActivity() {
         missing = Scenes.missingStages(this)
     }
 
+    private var framing by mutableStateOf<File?>(null)  // a picked photo being framed (FramingScreen)
+
     private fun startGeneration(uri: Uri) {
         cancelRequested = false
-        progress = Progress("Getting ready", 0f)
         lastMessage = null
         thread {
             // A private copy with its EXIF (orientation, focal length) intact.
@@ -406,25 +417,40 @@ class MainActivity : ComponentActivity() {
             }.isSuccess
             runOnUiThread {
                 if (!copied) {
-                    progress = null
                     lastMessage = "Couldn't read that photo."
                     return@runOnUiThread
                 }
-                generateFrom(photo)
+                framing = photo  // choose what the wallpaper shows, then create
             }
         }
     }
 
-    /** Starts generating from the app's copy of a photo. */
-    private fun generateFrom(photo: File) {
+    /** Starts generating from the app's copy of a photo (framed: offset from its centre, source px). */
+    private fun generateFrom(photo: File, frameX: Float = 0f, frameY: Float = 0f) {
         dropRetry()
+        progress = Progress("Getting ready", 0f)
         generating = photo
         // The wallpaper is portrait: fit the scene to the screen's portrait size.
         val bounds = windowManager.maximumWindowMetrics.bounds
         SceneGenerationService.start(
             this, photo,
             minOf(bounds.width(), bounds.height()), maxOf(bounds.width(), bounds.height()),
+            frameX, frameY,
         )
+    }
+
+    /** Deletes the installed model bundle and its compiled GPU programs (about 1.3 GB). */
+    private fun removeModel() {
+        thread {
+            runCatching {
+                Scenes.bundleDir(this).deleteRecursively()
+                Scenes.gpuCache(this).deleteRecursively()
+            }
+            runOnUiThread {
+                lastMessage = "Model removed. Install it again to create scenes."
+                refresh()
+            }
+        }
     }
 
     private fun installModel(tree: Uri) {
@@ -446,7 +472,10 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-/** First run: what the app does and what to expect, and the model install. */
+/**
+ * First run (UX_DESIGN_SPEC.md §6.1), two pages: the promise (a layered landscape that
+ * moves in parallax, as a scene does), then the model setup with the licence notice.
+ */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun Welcome(
@@ -456,71 +485,174 @@ private fun Welcome(
     onInstall: (Uri) -> Unit,
     onDone: () -> Unit,
 ) {
-    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
-        uri?.let(onInstall)
-    }
+    var page by remember { mutableStateOf(0) }
+    BackHandler(enabled = page == 1) { page = 0 }
+    val spatial = MaterialTheme.motionScheme.defaultSpatialSpec<androidx.compose.ui.unit.IntOffset>()
+    val effects = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
     Scaffold { padding ->
-        Column(
-            Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            Image(
-                painterResource(R.drawable.ic_launcher_foreground),
-                contentDescription = null,
-                modifier = Modifier
-                    .size(96.dp)
-                    .clip(MaterialShapes.Cookie9Sided.toShape())
-                    .background(colorResource(R.color.ic_launcher_background)),
-            )
-            Text("Spatial Wallpaper", style = MaterialTheme.typography.displaySmallEmphasized)
-            Text(
-                "Turn a photo into a 3D scene that moves gently as you tilt your phone, as your wallpaper.",
-                style = MaterialTheme.typography.bodyLarge,
-            )
-            WelcomePoint("On this phone", "Each scene is generated on the phone in about a minute. Nothing is uploaded.")
-            WelcomePoint("Make it yours", "Pick the depth and what stays in focus, and preview it before you set it.")
-            WelcomePoint("Gentle on battery", "The wallpaper only draws while it moves, and stops when the phone is still.")
-            when {
-                installing != null -> {
-                    Text(installing.first, style = MaterialTheme.typography.bodyMedium)
-                    LinearWavyProgressIndicator(progress = { installing.second }, modifier = Modifier.fillMaxWidth())
-                }
-                missing.isNotEmpty() -> Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Install the model", style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            "The app needs Apple's SHARP model (about 1.3 GB). Copy the model bundle folder to the " +
-                                "phone, then pick it here. You can also do this later.",
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                        FilledTonalButton(onClick = { folderPicker.launch(null) }) { Text("Install model") }
-                    }
-                }
-                else -> Text("Model installed.", style = MaterialTheme.typography.bodyMedium)
-            }
-            lastMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-            Text(
-                "Research preview. The model is under the Apple Machine Learning Research Model License: " +
-                    "research use only.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Button(onClick = onDone, enabled = installing == null, modifier = Modifier.fillMaxWidth().height(56.dp)) {
-                Text("Get started")
-            }
+        androidx.compose.animation.AnimatedContent(
+            page,
+            transitionSpec = {
+                val dir = if (targetState > initialState) 1 else -1
+                (androidx.compose.animation.slideInHorizontally(spatial) { it * dir / 3 } + androidx.compose.animation.fadeIn(effects)) togetherWith
+                    (androidx.compose.animation.slideOutHorizontally(spatial) { -it * dir / 3 } + androidx.compose.animation.fadeOut(effects))
+            },
+            label = "welcome",
+            modifier = Modifier.fillMaxSize().padding(padding),
+        ) { shown ->
+            if (shown == 0) WelcomePromise(onNext = { page = 1 })
+            else WelcomeModel(missing, installing, lastMessage, onInstall, onDone)
         }
     }
 }
 
+/** Page 1: what the app does, shown rather than told. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun WelcomePoint(title: String, body: String) {
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(title, style = MaterialTheme.typography.titleMedium)
-        Text(body, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+private fun WelcomePromise(onNext: () -> Unit) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        ParallaxDemo(Modifier.fillMaxWidth().aspectRatio(0.8f))
+        Text("Bring your photos to life", style = MaterialTheme.typography.displaySmallEmphasized)
+        Text(
+            "Turn a photo into a 3D scene that moves gently as you tilt your phone, as your wallpaper. " +
+                "It's made on this phone; nothing is uploaded.",
+            style = MaterialTheme.typography.bodyLarge,
+        )
+        Spacer(Modifier.height(8.dp))
+        Button(onClick = onNext, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) { Text("Get started") }
+    }
+}
+
+/**
+ * A looping tilt demo: sky, sun and two hill layers drawn with Material colours, offset
+ * in proportion to their nearness along a slow figure-eight, as a scene's parallax.
+ * Still under reduce motion.
+ */
+@Composable
+private fun ParallaxDemo(modifier: Modifier = Modifier) {
+    val resolver = LocalContext.current.contentResolver
+    val reduceMotion = remember { Settings.Global.getFloat(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f }
+    val loop = rememberInfiniteTransition(label = "demo")
+    val t by loop.animateFloat(0f, 1f, infiniteRepeatable(tween(6000, easing = LinearEasing), RepeatMode.Restart), label = "t")
+    val phase = if (reduceMotion) 0f else t * 2f * Math.PI.toFloat()
+    val sx = kotlin.math.sin(phase)
+    val sy = 0.5f * kotlin.math.sin(2f * phase)
+    val c = MaterialTheme.colorScheme
+    androidx.compose.foundation.Canvas(
+        modifier
+            .clip(RoundedCornerShape(32.dp))
+            .semantics { contentDescription = "A landscape whose layers shift against each other, like a spatial scene" },
+    ) {
+        val w = size.width
+        val h = size.height
+        val unit = w * 0.04f
+        fun shift(depth: Float) = androidx.compose.ui.geometry.Offset(-sx * unit * depth, -sy * unit * depth)
+        drawRect(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(c.primaryContainer, c.surfaceContainerHighest)))
+        // Sun (far), far hills, near hills (nearest moves most).
+        val sun = shift(0.3f)
+        drawCircle(c.tertiary, radius = w * 0.11f, center = androidx.compose.ui.geometry.Offset(w * 0.7f + sun.x, h * 0.3f + sun.y))
+        fun hills(base: Float, amp: Float, depth: Float, color: Color) {
+            val o = shift(depth)
+            val path = androidx.compose.ui.graphics.Path().apply {
+                moveTo(-unit * 3 + o.x, h)
+                var x = -unit * 3
+                while (x <= w + unit * 3) {
+                    lineTo(x + o.x, h * base + o.y - amp * h * kotlin.math.sin(x / w * 2.6f * Math.PI.toFloat() + depth * 2f))
+                    x += w / 40f
+                }
+                lineTo(w + unit * 3 + o.x, h)
+                close()
+            }
+            drawPath(path, color)
+        }
+        hills(0.62f, 0.06f, 1f, c.secondary)
+        hills(0.8f, 0.08f, 2.4f, c.primary)
+    }
+}
+
+/** Page 2: the model, which the app needs before it can create scenes. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun WelcomeModel(
+    missing: List<String>,
+    installing: Pair<String, Float>?,
+    lastMessage: String?,
+    onInstall: (Uri) -> Unit,
+    onDone: () -> Unit,
+) {
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
+        uri?.let(onInstall)
+    }
+    var licence by remember { mutableStateOf(false) }
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Text("Set up the model", style = MaterialTheme.typography.headlineMediumEmphasized)
+        Text(
+            "Scenes are made by Apple's SHARP model, running on this phone's GPU. It needs to be installed once.",
+            style = MaterialTheme.typography.bodyLarge,
+        )
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Apple SHARP", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                    Text(
+                        when {
+                            installing != null -> "Installing"
+                            missing.isEmpty() -> "Ready"
+                            else -> "Not installed"
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (missing.isEmpty() && installing == null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                when {
+                    installing != null -> {
+                        Text(installing.first, style = MaterialTheme.typography.bodyMedium)
+                        LinearWavyProgressIndicator(progress = { installing.second }, modifier = Modifier.fillMaxWidth())
+                    }
+                    missing.isNotEmpty() -> {
+                        Text(
+                            "Copy the model bundle folder (about 1.3 GB) to the phone, then pick it here. You can also do this later.",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        FilledTonalButton(onClick = { folderPicker.launch(null) }) { Text("Import model bundle") }
+                    }
+                    else -> Text("Installed. You're ready to create scenes.", style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        }
+        lastMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+        // The licence, folded away (one tap to read).
+        Surface(
+            onClick = { licence = !licence },
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("About the model licence", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                    Text(if (licence) "Hide" else "Show", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                }
+                androidx.compose.animation.AnimatedVisibility(licence) {
+                    Text(
+                        "Research preview. The SHARP model is under the Apple Machine Learning Research Model License: " +
+                            "research use only. The converted model is a modified version of Apple's.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Button(onClick = onDone, enabled = installing == null, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
+            Text(if (missing.isEmpty()) "Done" else "Later")
+        }
     }
 }
 
@@ -1137,8 +1269,18 @@ private fun SettingsScreen(
     installing: Pair<String, Float>?,
     busy: Boolean,
     onInstall: (Uri) -> Unit,
+    onRemoveModel: () -> Unit,
+    onShowIntro: () -> Unit,
     onBack: () -> Unit,
 ) {
+    var confirmRemove by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val version = remember {
+        runCatching {
+            val info = context.packageManager.getPackageInfo(context.packageName, 0)
+            "Version ${info.versionName} (${info.longVersionCode})"
+        }.getOrDefault("")
+    }
     BackHandler(onBack = onBack)
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
         uri?.let(onInstall)
@@ -1175,6 +1317,29 @@ private fun SettingsScreen(
                     }
                 },
             )
+            Group(
+                {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Re-centring", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            "How quickly the scene settles back to its centre wherever you hold the phone.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        val labels = listOf("Quick", "Normal", "Slow")
+                        androidx.compose.material3.SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                            labels.forEachIndexed { i, label ->
+                                SegmentedButton(
+                                    selected = options.recentre == i,
+                                    onClick = { onOptions(options.copy(recentre = i)) },
+                                    shape = androidx.compose.material3.SegmentedButtonDefaults.itemShape(i, labels.size),
+                                    label = { Text(label) },
+                                )
+                            }
+                        }
+                    }
+                },
+            )
             Text(
                 "Changes apply the next time the wallpaper is shown.",
                 style = MaterialTheme.typography.bodySmall,
@@ -1194,8 +1359,15 @@ private fun SettingsScreen(
                             missing.isNotEmpty() -> Text("Not installed", style = MaterialTheme.typography.bodySmall)
                             else -> Text("Installed. Runs on this phone's GPU.", style = MaterialTheme.typography.bodySmall)
                         }
-                        FilledTonalButton(onClick = { folderPicker.launch(null) }, enabled = installing == null && !busy) {
-                            Text(if (missing.isEmpty()) "Reinstall model" else "Install model")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilledTonalButton(onClick = { folderPicker.launch(null) }, enabled = installing == null && !busy) {
+                                Text(if (missing.isEmpty()) "Reinstall model" else "Install model")
+                            }
+                            if (missing.isEmpty()) {
+                                TextButton(onClick = { confirmRemove = true }, enabled = installing == null && !busy) {
+                                    Text("Remove model")
+                                }
+                            }
                         }
                     }
                 },
@@ -1205,6 +1377,8 @@ private fun SettingsScreen(
                 {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("Spatial Wallpaper, research preview", style = MaterialTheme.typography.bodyLarge)
+                        if (version.isNotEmpty()) Text(version, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        TextButton(onClick = onShowIntro, contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) { Text("Show introduction") }
                         Text(
                             "Scenes are generated on this phone; nothing is uploaded.",
                             style = MaterialTheme.typography.bodySmall,
@@ -1227,6 +1401,15 @@ private fun SettingsScreen(
             )
             Spacer(Modifier.height(24.dp))
         }
+    }
+    if (confirmRemove) {
+        AlertDialog(
+            onDismissRequest = { confirmRemove = false },
+            title = { Text("Remove the model?") },
+            text = { Text("Frees about 1.3 GB. Your scenes and wallpapers keep working; creating new scenes needs the model again.") },
+            confirmButton = { TextButton(onClick = { confirmRemove = false; onRemoveModel() }) { Text("Remove") } },
+            dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text("Cancel") } },
+        )
     }
 }
 

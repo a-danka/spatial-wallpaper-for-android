@@ -708,6 +708,12 @@ Header: version, generator ID and license tag, intrinsics, image size, focus ran
       - The low-memory message has "Retry": the photo copy is kept until the message is dismissed.
       - The Frame view (Lock, Big clock, Home) is remembered per scene.
       - The reveal's light band uses the scene palette's tertiary colour at lower strength (0.4); the focus tint stays warm white (`color.yzw` push constant).
+    - **App UX, 2026-11-08 (phase 3):**
+      - **Framing before generation** (`FramingScreen`): after the photo picker, the whole photo with a screen-shaped window to drag (scrim outside, edge haptic, Centre, Create scene / Cancel). The offset goes into the generated scene's settings, its automatic Depth and its fit.
+      - **Onboarding on two pages:** a layered landscape swaying in parallax (still under reduce motion) with "Bring your photos to life", then model setup with the licence folded away. Settings › About › Show introduction shows it again.
+      - **Motion tool** in the editor: "Tilt needed" per scene (`Settings.fullTilt`, 0.2–0.6 rad, default 0.35), used by the wallpaper too.
+      - **Settings:** re-centring speed (Quick 1.5 s / Normal 3 s / Slow 6 s), Remove model (with confirmation), the app's version.
+      - Not done: the on-device accessibility check (200% font, TalkBack walkthrough), skipped by the user for now.
     - **Type and polish:** Google Sans Flex (bundled variable font, SIL OFL; licence in `assets/licenses`) across the type scale, including the emphasized styles. Haptics: focus tick, slider ticks, tilt limit, confirm, switch toggles. Material 3 1.5.0-rc01.
   - **Left out, with reasons:**
     - **"Fast" generation quality:** the 21-patch mode was dropped.

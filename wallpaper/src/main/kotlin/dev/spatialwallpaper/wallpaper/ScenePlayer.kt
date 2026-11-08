@@ -196,6 +196,7 @@ class ScenePlayer(private val context: Context, private val tag: String) : Senso
         displayP3 = runCatching { Scenes.isDisplayP3(context, file) }.getOrDefault(false)
         val settings = editing ?: Scenes.settings(context, file)
         camera.intensity = settings.intensity
+        camera.fullTilt = settings.fullTilt
         frameX = settings.frameX
         frameY = settings.frameY
         runCatching {
@@ -288,6 +289,7 @@ class ScenePlayer(private val context: Context, private val tag: String) : Senso
         val raw = sceneFile?.let { runCatching { readSceneGeometry(it) }.getOrNull() } ?: return
         editing = settings
         camera.intensity = settings.intensity
+        camera.fullTilt = settings.fullTilt
         frameX = settings.frameX
         frameY = settings.frameY
         val scene = settings.focus?.let { raw.copy(focus = it) } ?: raw
@@ -401,6 +403,9 @@ class ScenePlayer(private val context: Context, private val tag: String) : Senso
         motionScale = if (options.batterySaver) detailScale else MOTION_SCALE
         camera.wakePx = if (options.steadyHands) STEADY_WAKE_PX else TiltCamera.WAKE_PX
         camera.reverseX = options.reverseX
+        camera.recentreSeconds = options.recentreSeconds
+        // The scene's own "tilt needed" (the editor sets it live while editing).
+        camera.fullTilt = (editing ?: baseFile?.let { Scenes.settings(context, it) })?.fullTilt ?: Scenes.DEFAULT_FULL_TILT
     }
 
     /** Overscan, render scale and the camera's pixels-per-metre for this surface size. */

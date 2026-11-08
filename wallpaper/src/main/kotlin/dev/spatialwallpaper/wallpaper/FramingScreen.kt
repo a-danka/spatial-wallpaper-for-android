@@ -1,0 +1,204 @@
+package dev.spatialwallpaper.wallpaper
+
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.media.ExifInterface
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.VectorConverter
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.LoadingIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.ClipOp
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * Framing before generation (UX_DESIGN_SPEC.md §6.3): the whole photo, with a window in
+ * the screen's shape the user drags to choose what the wallpaper shows; outside it a
+ * scrim keeps the rest visible, since framing is a viewport, not a crop (SHARP sees the
+ * whole photo). [onCreate] gets the window's offset from the photo's centre in the
+ * photo's own (upright) pixels, as Scenes.Settings.frameX / frameY.
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun FramingScreen(photo: File, onCreate: (frameX: Float, frameY: Float) -> Unit, onCancel: () -> Unit) {
+    BackHandler(onBack = onCancel)
+    val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val aspect = remember {
+        val b = context.getSystemService(android.view.WindowManager::class.java).maximumWindowMetrics.bounds
+        minOf(b.width(), b.height()).toFloat() / maxOf(b.width(), b.height())
+    }
+    // The photo upright, about screen-sized, and its upright size in source pixels.
+    val loaded by produceState<Pair<ImageBitmap, Size>?>(null, photo) {
+        value = withContext(Dispatchers.IO) { runCatching { loadUpright(photo) }.getOrNull() }
+    }
+    var offset by remember { mutableStateOf(Offset.Zero) }  // window centre - photo centre, source px
+    val scope = rememberCoroutineScope()
+
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        val pair = loaded
+        if (pair == null) {
+            LoadingIndicator(Modifier.align(Alignment.Center).size(72.dp))
+        } else {
+            val (image, source) = pair
+            BoxWithConstraints(
+                Modifier.fillMaxSize().statusBarsPadding().padding(top = 56.dp, bottom = 168.dp).navigationBarsPadding(),
+                contentAlignment = Alignment.Center,
+            ) {
+                // The photo fits the area; the window is the screen-shaped part a cover fit shows.
+                val areaW = with(density) { maxWidth.toPx() }
+                val areaH = with(density) { maxHeight.toPx() }
+                val scale = minOf(areaW / source.width, areaH / source.height)  // view px per source px
+                val shownW = source.width * scale
+                val shownH = source.height * scale
+                val windowW = minOf(source.width, source.height * aspect)
+                val windowH = minOf(source.height, source.width / aspect)
+                val slackX = (source.width - windowW) / 2f
+                val slackY = (source.height - windowH) / 2f
+                Box(
+                    Modifier
+                        .size(with(density) { shownW.toDp() }, with(density) { shownH.toDp() })
+                        .semantics { contentDescription = "Photo. Drag to choose what your wallpaper shows." }
+                        .pointerInput(scale, slackX, slackY) {
+                            var atEdge = false
+                            detectDragGestures(onDragStart = { atEdge = false }) { change, drag ->
+                                change.consume()
+                                val next = Offset(
+                                    (offset.x + drag.x / scale).coerceIn(-slackX, slackX),
+                                    (offset.y + drag.y / scale).coerceIn(-slackY, slackY),
+                                )
+                                val edge = (slackX > 0f && kotlin.math.abs(next.x) >= slackX) || (slackY > 0f && kotlin.math.abs(next.y) >= slackY)
+                                if (edge && !atEdge) haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
+                                atEdge = edge
+                                offset = next
+                            }
+                        },
+                ) {
+                    Image(image, contentDescription = null, contentScale = ContentScale.FillBounds, modifier = Modifier.fillMaxSize())
+                    val outline = MaterialTheme.colorScheme.primary
+                    Canvas(Modifier.fillMaxSize()) {
+                        val w = windowW * scale
+                        val h = windowH * scale
+                        val left = (size.width - w) / 2f + offset.x * scale
+                        val top = (size.height - h) / 2f + offset.y * scale
+                        val corner = CornerRadius(w * 0.09f)  // a phone screen's rounded corners
+                        val window = Path().apply {
+                            addRoundRect(androidx.compose.ui.geometry.RoundRect(left, top, left + w, top + h, corner))
+                        }
+                        clipPath(window, ClipOp.Difference) { drawRect(Color.Black.copy(alpha = 0.6f)) }
+                        drawRoundRect(outline, Offset(left, top), Size(w, h), corner, style = Stroke(3.dp.toPx()))
+                    }
+                }
+            }
+            Text(
+                if (slackOf(source, aspect).let { it.width > 1f || it.height > 1f }) "Drag to choose what your wallpaper shows"
+                else "This photo fills the screen",
+                style = MaterialTheme.typography.titleMediumEmphasized,
+                color = Color.White,
+                modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 16.dp),
+            )
+        }
+        Column(
+            Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(horizontal = 24.dp, vertical = 16.dp).fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Button(
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+                    onCreate(offset.x, offset.y)
+                },
+                enabled = loaded != null,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+            ) { Text("Create scene") }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = onCancel) { Text("Cancel", color = Color.White) }
+                TextButton(
+                    onClick = {
+                        scope.launch {
+                            val anim = Animatable(Offset.Zero, Offset.VectorConverter)
+                            anim.snapTo(offset)
+                            anim.animateTo(Offset.Zero) { offset = value }
+                        }
+                    },
+                    enabled = offset != Offset.Zero,
+                ) { Text("Centre", color = if (offset != Offset.Zero) Color.White else Color.White.copy(alpha = 0.4f)) }
+            }
+        }
+    }
+}
+
+private fun slackOf(source: Size, aspect: Float) = Size(
+    source.width - minOf(source.width, source.height * aspect),
+    source.height - minOf(source.height, source.width / aspect),
+)
+
+/** The photo upright (EXIF applied), about 1600 px on its long side, and its upright source size. */
+private fun loadUpright(photo: File): Pair<ImageBitmap, Size> {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(photo.path, bounds)
+    val rotated = when (runCatching { ExifInterface(photo.path).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1) }.getOrDefault(1)) {
+        ExifInterface.ORIENTATION_ROTATE_90, ExifInterface.ORIENTATION_ROTATE_270,
+        ExifInterface.ORIENTATION_TRANSPOSE, ExifInterface.ORIENTATION_TRANSVERSE -> true
+        else -> false
+    }
+    val source = if (rotated) Size(bounds.outHeight.toFloat(), bounds.outWidth.toFloat()) else Size(bounds.outWidth.toFloat(), bounds.outHeight.toFloat())
+    val bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(photo)) { decoder, info, _ ->
+        decoder.setTargetSampleSize(maxOf(1, maxOf(info.size.width, info.size.height) / 1600))
+        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+    }
+    if (bitmap.hasGainmap()) bitmap.gainmap = null
+    return bitmap.asImageBitmap() to source
+}
