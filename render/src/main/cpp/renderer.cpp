@@ -35,7 +35,8 @@ constexpr size_t kProjectedBytes = 48;  // struct Projected, shaders/common.glsl
 constexpr uint32_t kProjectGroup = 256;   // kGroup, shaders/common.glsl
 constexpr uint32_t kBindings = 5;         // splats, projected, block counts, draw args, compact
 constexpr VkFormat kOffscreenFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
-constexpr VkShaderStageFlags kPushStages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
+constexpr VkShaderStageFlags kPushStages =
+    VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
 
 #define LOG_TAG "SpatialRender"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
@@ -643,7 +644,7 @@ FrameStats SplatRenderer::draw(float eyeX, float eyeY, float eyeZ, float zoom) {
     pc.intrinsics[3] = 0.5f * h - frameOffset_[1] * pxPerSource;
     pc.viewport[0] = w;
     pc.viewport[1] = h;
-    pc.viewport[2] = 0.0f;  // eps2d: SHARP renders with no low-pass dilation
+    pc.viewport[2] = alphaCutoff_;
     pc.viewport[3] = float(header_.count);
     pc.debug[0] = float(debugMode_);
     pc.debug[1] = 1.0f / header_.covScale;

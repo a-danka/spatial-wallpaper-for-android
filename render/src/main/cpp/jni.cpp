@@ -86,6 +86,11 @@ JNIEXPORT void JNICALL Java_dev_spatialwallpaper_render_SplatRenderer_nativeSetH
     fromHandle(handle)->setHighlightColor(r, g, b);
 }
 
+JNIEXPORT void JNICALL Java_dev_spatialwallpaper_render_SplatRenderer_nativeSetAlphaCutoff(
+    JNIEnv*, jclass, jlong handle, jfloat cutoff) {
+    fromHandle(handle)->setAlphaCutoff(cutoff);
+}
+
 JNIEXPORT void JNICALL Java_dev_spatialwallpaper_render_SplatRenderer_nativeSetDisplayP3(
     JNIEnv*, jclass, jlong handle, jboolean p3) {
     fromHandle(handle)->setDisplayP3(p3);

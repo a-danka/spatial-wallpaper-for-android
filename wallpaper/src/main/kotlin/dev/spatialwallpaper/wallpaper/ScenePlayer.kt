@@ -113,9 +113,7 @@ class ScenePlayer(private val context: Context, private val tag: String) : Senso
                 FrameAction.MOTION -> {
                     // Motion frames at most 30 per second, whatever the display rate.
                     if (frameTimeNanos - lastDrawNs >= MIN_MOTION_FRAME_NS) {
-                        // The editor plays the unpruned scene (about 4x the fitted one's cost at
-                        // full resolution): its motion frames use the detail-based scale.
-                        renderer.setRenderScale(if (editing != null) detailScale else motionScale)
+                        renderer.setRenderScale(motionScale)
                         renderer.setFrameOffset(drawFrameX, drawFrameY)
                         renderer.setFocus(drawFocus)
                         renderer.setHighlight(highlightDepth, highlightStrength)

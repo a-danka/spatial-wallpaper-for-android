@@ -108,6 +108,8 @@ class RenderBenchActivity : Activity() {
         val zoom = intent.getFloatExtra("zoom", 1f)
         val debugMode = intent.getIntExtra("debug", 0)
         val renderScale = intent.getFloatExtra("scale", 1f)
+        // --ef cutoff 2: alpha cutoff in 1/255 units (default: the renderer's own)
+        val cutoff = if (intent.hasExtra("cutoff")) intent.getFloatExtra("cutoff", 4f) / 255f else null
         val tag = intent.getStringExtra("tag").orEmpty()
         val warmup = 60
         // --ez power true: also record mean power per rail over the measured frames.
@@ -133,6 +135,7 @@ class RenderBenchActivity : Activity() {
                 if (frame == 0) {
                     renderer.setDebugMode(debugMode)
                     renderer.setRenderScale(renderScale)
+                    cutoff?.let { renderer.setAlphaCutoff(it) }
                     firstFrameNs = frameTimeNanos
                     loadMs = (SystemClock.elapsedRealtime() - createdAt).toDouble()
                 }
@@ -164,7 +167,7 @@ class RenderBenchActivity : Activity() {
                     val result = summarize(renderer.scene.toString(), gpuMs, cpuMs, frames / seconds)
                         .put("project_ms_mean", if (projectMs.isEmpty()) -1.0 else projectMs.average())
                         .put("visible_splats", visible)
-                        .put("intensity", intensity).put("zoom", zoom).put("debug", debugMode).put("render_scale", renderScale).put("tag", tag)
+                        .put("intensity", intensity).put("zoom", zoom).put("debug", debugMode).put("render_scale", renderScale).put("tag", tag).put("alpha_cutoff_255", cutoff?.let { it * 255f } ?: "default")
                         .put("startup_to_first_frame_ms", loadMs)
                         .put("framebuffer", "${renderer.scene.framebufferWidth}x${renderer.scene.framebufferHeight}")
                     val start = powerStart

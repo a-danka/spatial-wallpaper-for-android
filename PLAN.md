@@ -482,6 +482,13 @@ Still open toward the §8 budget: about 7.6 ms of raster plus 1.3 ms of compute 
   - Cost: about 82 mJ per frame → **about 2.5 W while held and moving** (against about 1.4 W at 0.41). Roughly 7% of the battery per half hour of in-hand home-screen time.
   - Battery stays an open item for §8: a "battery saver" motion scale, a stronger tilt dead-band, or lower motion amplitude are the levers, as user options.
 
+- **Renderer cost on the user's scenes (2026-11-08)** [Pixel 9, `tools/bench/device_render_bench.sh` on the app's own fitted scenes, full resolution 1080 × 2424, intensity 0.3, 300 frames, phone unlocked; quality on the PC with the renderer-matching tile renderer inside the screen's crop, centre and ±0.3 L eyes]:
+  - Fitted portrait scenes keep 500k–730k splats (the test scene 212k). The lock-screen scene (732k, 670k visible) ran at **30.9 ms**. Cost probes: compute + upscale ≈ 5.5 ms, geometry ≈ 10 ms, raster/blend ≈ 10.5 ms, Gaussian maths ≈ 5 ms.
+  - **Per-vertex outputs are expensive on Mali:** one extra flat float output cost +6.3 ms (37.2 against 30.9), as the GPU writes every vertex output to memory. The splat shaders now pass 12 bytes instead of 40: the Gaussian is evaluated in the quad's own eigen-axes (one interpolated `vQ`, power = −|vQ|²/2, the same maths), colour and `vQ` at 16-bit precision, the debug mode and alpha cutoff as push constants read by the fragment shader. **30.9 → 22.9 ms** at the same image.
+  - **Alpha cutoff 4/255** (SHARP's is 1/255; quads end where alpha falls to the cutoff) saves another 2.7 ms: **20.2 ms**. Quality against 1/255: 2/255 55.2 dB, LPIPS 0.0003; 4/255 48.9 dB, LPIPS 0.0018; 8/255 43.7 dB, LPIPS 0.0058 (phone against desktop is LPIPS 0.003). 8/255 would give 30.7 against 37.2 in the earlier build's terms; kept at 4.
+  - Result: **30.9 → 20.2 ms (−35%)** on the lock-screen scene; another scene (483k visible) at 16.3 ms. Motion frames at full resolution now leave headroom inside 30 fps, and cost about a third less energy per frame.
+  - **The editor renders at full resolution again while moving.** Its unpruned scene costs 24.3 ms at scale 1.0 (off-screen splats are culled, so about 700k visible, like the fitted scene). The detail-based motion scale it had used since the spring fix looked noisy next to the lock screen (user, side by side). A/B of the cutoff on the lock screen: sharp at both 1/255 and 4/255 (user).
+
 ### 5.3 Camera and motion: replicating the feel
 
 - Port `PinholeCameraModel` exactly: the eye offset sits in the plane, with look-at = `max(2 m, q10 depth)` by default. The user can tap to set focus on the subject. **Done:** tap-to-focus, and ML Kit Subject Segmentation picks the subject's front-surface depth automatically (§6).

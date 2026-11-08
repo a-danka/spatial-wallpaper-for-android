@@ -71,6 +71,9 @@ class SplatRenderer private constructor(private var handle: Long) : AutoCloseabl
     /** The scene's colours have Display P3 primaries (from a P3 photo): shown converted to sRGB. */
     fun setDisplayP3(p3: Boolean) = nativeSetDisplayP3(handle, p3)
 
+    /** Alpha below which a splat draws nothing (SHARP's 1/255); higher = smaller quads. */
+    fun setAlphaCutoff(cutoff: Float) = nativeSetAlphaCutoff(handle, cutoff)
+
     /** A soft band of light over the scene at `depth` (m); `strength` 0 (none) to 1. */
     fun setHighlight(depth: Float, strength: Float) = nativeSetHighlight(handle, depth, strength)
 
@@ -107,6 +110,7 @@ class SplatRenderer private constructor(private var handle: Long) : AutoCloseabl
         @JvmStatic private external fun nativeSetFrameOffset(handle: Long, x: Float, y: Float)
         @JvmStatic private external fun nativeSetFocus(handle: Long, focus: Float)
         @JvmStatic private external fun nativeSetDisplayP3(handle: Long, p3: Boolean)
+        @JvmStatic private external fun nativeSetAlphaCutoff(handle: Long, cutoff: Float)
         @JvmStatic private external fun nativeSetHighlight(handle: Long, depth: Float, strength: Float)
         @JvmStatic private external fun nativeSetHighlightColor(handle: Long, r: Float, g: Float, b: Float)
         @JvmStatic private external fun nativeDestroy(handle: Long)

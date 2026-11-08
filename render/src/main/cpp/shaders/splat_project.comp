@@ -24,9 +24,11 @@ bool project(uint i, out Projected p) {
     vec3 position = uintBitsToFloat(s.a.xyz);
     vec2 xxXy = unpackHalf2x16(s.a.w), xzYy = unpackHalf2x16(s.b.x), yzZz = unpackHalf2x16(s.b.y);
     float opacity = unpackHalf2x16(s.b.w).y;
-    // alpha = opacity * exp(-m^2 / 2) falls below 1/255 at m = sqrt(2 ln(255 opacity)).
-    if (opacity * 255.0 <= 1.0) return false;
-    float extent = sqrt(2.0 * log(255.0 * opacity));
+    // alpha = opacity * exp(-m^2 / 2) falls below the cutoff (1/255) at
+    // m = sqrt(2 ln(opacity / cutoff)): the quad ends there.
+    float cutoff = cam.viewport.z;
+    if (opacity <= cutoff) return false;
+    float extent = sqrt(2.0 * log(opacity / cutoff));
 
     vec3 t = (cam.view * vec4(position, 1.0)).xyz;
     if (t.z < 0.01) return false;
@@ -43,9 +45,9 @@ bool project(uint i, out Projected p) {
         -fx * t.x * invZ * invZ, -fy * t.y * invZ * invZ, 0.0);
     mat3 T = J * mat3(cam.view);
     mat3 cov = T * sigma * transpose(T);
-    float a = cov[0][0] + cam.viewport.z;
+    float a = cov[0][0];  // eps2d = 0: SHARP renders with no low-pass dilation
     float b = cov[0][1];
-    float c = cov[1][1] + cam.viewport.z;
+    float c = cov[1][1];
     float det = a * c - b * b;
     if (det <= 0.0) return false;
 

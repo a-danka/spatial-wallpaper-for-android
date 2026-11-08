@@ -4,7 +4,7 @@
 layout(push_constant) uniform Camera {
     mat4 view;        // world (scene) -> camera, OpenCV axes
     vec4 intrinsics;  // fx, fy, cx, cy in framebuffer pixels
-    vec4 viewport;    // width, height, eps2d, splat count
+    vec4 viewport;    // width, height, alpha cutoff (1/255 = SHARP's), splat count
     vec4 debug;       // x: 0 normal, 1 cull all, 2 tiny quads, 3 flat fragment; y: 1 / covariance scale;
                       // z: highlight depth (m); w: highlight strength (0 = none)
     vec4 color;       // x: 1 if the splat colours have Display P3 primaries (convert to sRGB);

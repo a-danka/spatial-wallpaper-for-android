@@ -80,6 +80,9 @@ public:
     void setHighlightColor(float r, float g, float b) { highlightColor_[0] = r; highlightColor_[1] = g; highlightColor_[2] = b; }
     // The splat colours have Display P3 primaries (the photo was P3): converted to sRGB.
     void setDisplayP3(bool p3) { displayP3_ = p3; }
+    // Alpha below which a splat draws nothing (its quad ends there). SHARP's is 1/255;
+    // 4/255 draws about 20% fewer fragments for an invisible difference (PLAN.md §5.2).
+    void setAlphaCutoff(float cutoff) { alphaCutoff_ = cutoff; }
     uint32_t width() const { return extent_.width; }
     uint32_t height() const { return extent_.height; }
 
@@ -148,6 +151,7 @@ private:
     float highlight_[2] = {1.0f, 0.0f};
     bool swapchainStale_ = false;
     bool displayP3_ = false;
+    float alphaCutoff_ = 4.0f / 255.0f;
     float highlightColor_[3] = {1.0f, 0.95f, 0.85f};  // the last present said the swapchain no longer matches
 };
 
