@@ -240,7 +240,7 @@ class MainActivity : ComponentActivity() {
                     framing != null -> FramingScreen(
                         photo = framing!!,
                         onCreate = { x, y -> framing?.let { generateFrom(it, x, y) }; framing = null },
-                        onCancel = { framing?.delete(); framing = null },
+                        onCancel = { framing?.delete(); framing = null; SceneGenerationService.release(this) },
                     )
                     showSettings -> SettingsScreen(
                         options = options,
@@ -271,6 +271,8 @@ class MainActivity : ComponentActivity() {
                             onRetry = ::retry,
                             onRetryDismissed = ::dropRetry,
                             onPicked = ::startGeneration,
+                            onPickStarted = ::warmUp,
+                            onPickCancelled = { SceneGenerationService.release(this) },
                             onOpen = { open(it) },
                             opening = opening,
                             onInstall = ::installModel,
@@ -401,7 +403,13 @@ class MainActivity : ComponentActivity() {
 
     private var framing by mutableStateOf<File?>(null)  // a picked photo being framed (FramingScreen)
 
+    /** A photo is about to be chosen: load the model meanwhile, so creating starts warm. */
+    private fun warmUp() {
+        if (progress == null && Scenes.missingStages(this).isEmpty()) SceneGenerationService.prewarm(this)
+    }
+
     private fun startGeneration(uri: Uri) {
+        warmUp()  // also for a photo shared from another app
         cancelRequested = false
         lastMessage = null
         thread {
@@ -673,6 +681,8 @@ private fun Library(
     onRetry: () -> Unit,
     onRetryDismissed: () -> Unit,
     onPicked: (Uri) -> Unit,
+    onPickStarted: () -> Unit = {},
+    onPickCancelled: () -> Unit = {},
     onOpen: (File) -> Unit,
     onInstall: (Uri) -> Unit,
     onCancel: () -> Unit,
@@ -689,12 +699,15 @@ private fun Library(
     LaunchedEffect(scenes) { selected = selected.filterTo(HashSet()) { p -> scenes.any { it.path == p } } }
     BackHandler(enabled = selecting) { selected = emptySet() }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
-        uri?.let(onPicked)
+        if (uri != null) onPicked(uri) else onPickCancelled()
     }
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
         uri?.let(onInstall)
     }
-    val pick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+    val pick = {
+        onPickStarted()
+        picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+    }
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val grid = rememberLazyGridState()
     val snackbar = remember { SnackbarHostState() }

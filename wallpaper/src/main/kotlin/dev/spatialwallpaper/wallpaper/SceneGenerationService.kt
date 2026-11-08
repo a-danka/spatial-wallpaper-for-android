@@ -55,6 +55,30 @@ class SceneGenerationService : Service() {
             }
             return START_NOT_STICKY
         }
+        if (intent.action == ACTION_PREWARM) {
+            // The photo picker is opening: load patch_vit now (about 8 s, the only model load on
+            // a generation's critical path) while the user picks and frames. A plain started
+            // service, so no notification; freed by endWarm if no photo comes.
+            if (!running) {
+                warmToken++  // stops an endWarm already under way
+                main.removeCallbacks(endWarm)
+                thread(name = "prewarm") {
+                    runCatching { obtainGenerator().prewarm() }.onFailure { Log.w(TAG, "prewarm failed", it) }
+                }
+                main.postDelayed(endWarm, PREWARM_MS)
+                Log.i(TAG, "prewarming patch_vit")
+            }
+            return START_NOT_STICKY
+        }
+        if (intent.action == ACTION_RELEASE) {
+            // The picker or framing was cancelled: free the prewarmed model soon, unless the
+            // user opens the picker again (they often do), which keeps the load going.
+            if (!running) {
+                main.removeCallbacks(endWarm)
+                main.postDelayed(endWarm, RELEASE_GRACE_MS)
+            }
+            return START_NOT_STICKY
+        }
         val photo = File(intent.getStringExtra(EXTRA_PHOTO) ?: return START_NOT_STICKY)
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
@@ -94,6 +118,7 @@ class SceneGenerationService : Service() {
         if (running) return START_NOT_STICKY  // one photo at a time
         main.removeCallbacks(endWarm)  // a photo within the warm period: keep this process
         running = true
+        warmToken++
         cancelRequested = false
         currentJob = photo.nameWithoutExtension
 
@@ -118,8 +143,7 @@ class SceneGenerationService : Service() {
                     broadcast(Intent(ACTION_PROGRESS).putExtra(EXTRA_TEXT, text))
                 }
                 // One generator per process, kept for the next photo (see endWarm).
-                val sharp = generator ?: SharpGenerator(Scenes.bundleDir(this), Scenes.gpuCache(this), reusable = true)
-                    .also { generator = it }
+                val sharp = obtainGenerator()
                 sharp.status = status
                 sharp.cancelled = { cancelRequested }
                 val result = sharp.generate(loadPhoto(photo), full)
@@ -197,15 +221,33 @@ class SceneGenerationService : Service() {
 
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
 
-    /** End of the warm period: free the models and end this process. */
+    private fun obtainGenerator(): SharpGenerator = synchronized(lock) {
+        generator ?: SharpGenerator(Scenes.bundleDir(this), Scenes.gpuCache(this), reusable = true).also { generator = it }
+    }
+
+    /**
+     * End of the warm period: free the models and end this process, unless a photo came
+     * meanwhile. Closing waits for a prewarm still loading, so it runs off the main thread;
+     * a generation starting then waits for the lock and builds a new generator.
+     */
     private val endWarm = Runnable {
         if (running) return@Runnable
-        Log.i(TAG, "no further photo: freeing the models")
-        generator?.close()
-        generator = null
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
-        Process.killProcess(Process.myPid())
+        // A prewarm or photo arriving meanwhile changes the token: then keep everything.
+        val token = warmToken
+        thread(name = "end-warm") {
+            synchronized(lock) {
+                if (running || token != warmToken) return@thread
+                Log.i(TAG, "no further photo: freeing the models")
+                generator?.close()
+                generator = null
+            }
+            main.post {
+                if (running || token != warmToken) return@post
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                Process.killProcess(Process.myPid())
+            }
+        }
     }
 
     companion object {
@@ -214,6 +256,8 @@ class SceneGenerationService : Service() {
         const val TAG = "SpatialGeneration"
         const val ACTION_PROGRESS = "dev.spatialwallpaper.wallpaper.GENERATION_PROGRESS"
         const val ACTION_CANCEL = "dev.spatialwallpaper.wallpaper.CANCEL_GENERATION"
+        private const val ACTION_PREWARM = "dev.spatialwallpaper.wallpaper.PREWARM_GENERATION"
+        private const val ACTION_RELEASE = "dev.spatialwallpaper.wallpaper.RELEASE_GENERATION"
         const val EXTRA_PHOTO = "photo"
         const val EXTRA_SCREEN_WIDTH = "screen_width"
         const val EXTRA_SCREEN_HEIGHT = "screen_height"
@@ -229,7 +273,23 @@ class SceneGenerationService : Service() {
         @Volatile private var currentJob: String? = null  // the photo's base name, for cleanup
         /** How long the process stays ready (patch_vit loaded) for another photo. */
         private const val KEEP_WARM_MS = 60_000L
+        /** How long a prewarm (picker opened, no photo yet) keeps the model loaded. */
+        private const val PREWARM_MS = 120_000L
+        /** After a cancelled pick: time to reopen the picker before the model is freed. */
+        private const val RELEASE_GRACE_MS = 15_000L
+        @Volatile private var warmToken = 0
         @Volatile private var generator: SharpGenerator? = null
+        private val lock = Any()
+
+        /** Starts loading the model for a photo about to be picked (see ACTION_PREWARM). */
+        fun prewarm(context: Context) {
+            runCatching { context.startService(Intent(context, SceneGenerationService::class.java).setAction(ACTION_PREWARM)) }
+        }
+
+        /** No photo after all: frees a prewarmed model. */
+        fun release(context: Context) {
+            runCatching { context.startService(Intent(context, SceneGenerationService::class.java).setAction(ACTION_RELEASE)) }
+        }
 
         fun cancel(context: Context) {
             context.startService(Intent(context, SceneGenerationService::class.java).setAction(ACTION_CANCEL))

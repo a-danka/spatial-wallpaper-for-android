@@ -348,7 +348,10 @@ Every decoder stage is under 2 GB. The pipeline's memory peak is now the ViTs **
   - **The minute after:** after a successful scene the `:generate` process stays a foreground service for 60 s ("Ready for another photo for a minute"), so it isn't frozen and its timer fires. Then it frees everything and exits. Failures and cancels still exit at once.
   - **Result:** a second photo in that minute took **29.4 s of SHARP instead of 37.4 s** (load 0.0 s instead of 7.7 s); photo to fitted scene took 43 s instead of 49 s.
   - **Cost while warm:** 0.75 GB that can't be reclaimed (710 MB of GPU buffers, 40 MB native heap), plus 0.59 GB of the model file mapped clean, which the kernel can drop.
-  - **Not done:** loading `patch_vit` when the photo picker opens, which would speed up the first photo too.
+  - **Warm for the first photo too (2026-11-08):** opening the photo picker (or sharing a photo to the app) starts `:generate` as a plain started service, with no notification, which loads `patch_vit` while the user picks and frames.
+    - **Freeing:** if no photo comes, the model is freed after 2 min. A cancelled picker or framing frees it after 15 s, so reopening the picker keeps the load going.
+    - **Freeing in progress:** a token makes any new prewarm or photo cancel a free already under way. Closing waits for a load still running, which first showed up as a 6.1 s wait after a quick cancel and re-pick.
+    - **Measured on the Pixel 9:** with a cancel and re-pick, the first photo waited **0.0 s for `patch_vit`**, and SHARP took **30.1 s instead of 37.6 s**.
 - **Aspect ratio:** the user crops to the wallpaper aspect first (with a margin, §5.3), then we stretch to 1536². That matches SHARP's training behaviour, which also stretches.
 - Input: Ultra HDR and HEIC are decoded to 8-bit sRGB (SHARP's input). Re-applying the gain map is a later enhancement.
 
