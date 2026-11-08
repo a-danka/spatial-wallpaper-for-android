@@ -136,6 +136,19 @@ object Scenes {
         return options.outColorSpace == android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.DISPLAY_P3)
     }
 
+    /** Private scenes: their library thumbnails are blurred (base names). */
+    fun privateScenes(context: Context): Set<String> =
+        prefs(context).getStringSet("private_scenes", emptySet()).orEmpty()
+
+    fun setPrivate(context: Context, scenes: Collection<File>, private: Boolean) {
+        val bases = scenes.map { it.name.substringBefore('.') }
+        val now = privateScenes(context).toMutableSet()
+        if (private) now.addAll(bases) else now.removeAll(bases.toSet())
+        prefs(context).edit().putStringSet("private_scenes", now).apply()
+    }
+
+    fun isPrivate(scene: File, privateScenes: Set<String>) = scene.name.substringBefore('.') in privateScenes
+
     /** The editor's Frame view for a scene (FrameView name), remembered per scene. */
     fun frameView(context: Context, scene: File): String =
         prefs(context).getString("frame_view:${scene.name.substringBefore('.')}", "LOCK") ?: "LOCK"

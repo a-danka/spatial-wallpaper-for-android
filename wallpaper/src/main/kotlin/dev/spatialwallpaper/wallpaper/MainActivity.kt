@@ -103,6 +103,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -137,6 +138,7 @@ import kotlinx.coroutines.withContext
  */
 class MainActivity : ComponentActivity() {
     private var scenes by mutableStateOf<List<File>>(emptyList())
+    private var privateScenes by mutableStateOf<Set<String>>(emptySet())  // blurred thumbnails
     private var current by mutableStateOf<File?>(null)
     private var currentLock by mutableStateOf<File?>(null)
     private var missing by mutableStateOf<List<String>>(emptyList())
@@ -268,6 +270,11 @@ class MainActivity : ComponentActivity() {
                             },
                             onSettings = { showSettings = true },
                             onDelete = { files -> files.forEach { Scenes.delete(this, it) }; refresh() },
+                            privateScenes = privateScenes,
+                            onSetPrivate = { files, private ->
+                                Scenes.setPrivate(this, files, private)
+                                privateScenes = Scenes.privateScenes(this)
+                            },
                         )
                     }
                 }
@@ -368,6 +375,7 @@ class MainActivity : ComponentActivity() {
 
     private fun refresh() {
         scenes = Scenes.library(this)
+        privateScenes = Scenes.privateScenes(this)
         // Badges show what Android actually uses: the user may have set another wallpaper
         // (e.g. a photo for home) since choosing a scene here.
         val wm = android.app.WallpaperManager.getInstance(this)
@@ -539,6 +547,8 @@ private fun Library(
     onSettings: () -> Unit,
     onDelete: (List<File>) -> Unit,
     opening: File? = null,
+    privateScenes: Set<String> = emptySet(),
+    onSetPrivate: (List<File>, Boolean) -> Unit = { _, _ -> },
 ) {
     // Selection (long-press a tile): delete several scenes at once.
     var selected by remember { mutableStateOf(emptySet<String>()) }
@@ -613,8 +623,32 @@ private fun Library(
                 actions = {
                     androidx.compose.animation.Crossfade(selecting, animationSpec = effects, label = "actions") { inSelection ->
                         if (inSelection) {
-                            IconButton(onClick = { confirmDelete = true }) {
-                                Icon(painterResource(R.drawable.ic_delete), contentDescription = "Delete selected")
+                            Row {
+                                IconButton(onClick = { confirmDelete = true }) {
+                                    Icon(painterResource(R.drawable.ic_delete), contentDescription = "Delete selected")
+                                }
+                                // Overflow: private mode (blurred thumbnails) for the selection.
+                                var menu by remember { mutableStateOf(false) }
+                                val chosen = scenes.filter { it.path in selected }
+                                val allPrivate = chosen.isNotEmpty() && chosen.all { Scenes.isPrivate(it, privateScenes) }
+                                Box {
+                                    IconButton(onClick = { menu = true }) {
+                                        Icon(painterResource(R.drawable.ic_more_vert), contentDescription = "More options")
+                                    }
+                                    androidx.compose.material3.DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                        androidx.compose.material3.DropdownMenuItem(
+                                            text = { Text(if (allPrivate) "Make public" else "Make private") },
+                                            leadingIcon = {
+                                                Icon(painterResource(if (allPrivate) R.drawable.ic_lock_open else R.drawable.ic_lock), contentDescription = null)
+                                            },
+                                            onClick = {
+                                                menu = false
+                                                onSetPrivate(chosen, !allPrivate)
+                                                selected = emptySet()
+                                            },
+                                        )
+                                    }
+                                }
                             }
                         } else {
                             IconButton(onClick = onSettings) {
@@ -670,6 +704,7 @@ private fun Library(
                     scene, isHome = scene == current, isLock = scene == currentLock,
                     selecting = selecting, selected = scene.path in selected,
                     opening = scene == opening,
+                    private = Scenes.isPrivate(scene, privateScenes),
                     onOpen = { if (selecting) toggle() else onOpen(scene) },
                     onLongPress = toggle,
                 )
@@ -782,6 +817,7 @@ private fun SceneTile(
     selecting: Boolean,
     selected: Boolean,
     opening: Boolean,
+    private: Boolean,
     onOpen: () -> Unit,
     onLongPress: () -> Unit,
 ) {
@@ -844,13 +880,41 @@ private fun SceneTile(
                 }
             },
     ) {
+        // Private: the thumbnail blurred past recognition, with a lock (fades in and out).
+        val blur by animateDpAsState(if (private) 36.dp else 0.dp, MaterialTheme.motionScheme.slowEffectsSpec(), label = "blur")
         thumbnail?.let {
             Image(
                 it,
-                contentDescription = "Scene from $date" + (badge?.let { b -> ", ${b.lowercase()} screen wallpaper" } ?: ""),
+                contentDescription = (if (private) "Private scene from $date" else "Scene from $date") +
+                    (badge?.let { b -> ", ${b.lowercase()} screen wallpaper" } ?: ""),
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().then(
+                    if (blur > 0.dp) Modifier.blur(blur, androidx.compose.ui.draw.BlurredEdgeTreatment.Rectangle) else Modifier,
+                ),
             )
+        }
+        androidx.compose.animation.AnimatedVisibility(
+            visible = private,
+            enter = androidx.compose.animation.fadeIn(MaterialTheme.motionScheme.defaultEffectsSpec()),
+            exit = androidx.compose.animation.fadeOut(MaterialTheme.motionScheme.defaultEffectsSpec()),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.15f)), contentAlignment = Alignment.Center) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f),
+                    modifier = Modifier.size(56.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            painterResource(R.drawable.ic_lock),
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(26.dp),
+                        )
+                    }
+                }
+            }
         }
         // Opening: a scrim and the expressive loading indicator over the photo.
         androidx.compose.animation.AnimatedVisibility(
