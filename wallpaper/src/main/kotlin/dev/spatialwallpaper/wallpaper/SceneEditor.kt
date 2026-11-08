@@ -743,7 +743,11 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
                         }
                     }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                // Four tools and "Set wallpaper" share one row: on a narrow screen (or large text) the
+                // button drops its icon so its label stays on one line.
+                androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val roomy = maxWidth >= 440.dp && density.fontScale < 1.3f
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     HorizontalFloatingToolbar(
                         expanded = true,
                         colors = FloatingToolbarDefaults.vibrantFloatingToolbarColors(),
@@ -763,12 +767,13 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
                         enabled = !saving,
                         modifier = Modifier.heightIn(min = 56.dp),
                     ) {
-                        if (density.fontScale < 1.3f) {
+                        if (roomy) {
                             Icon(painterResource(R.drawable.ic_wallpaper), contentDescription = null, modifier = Modifier.size(20.dp))
                             Spacer(Modifier.width(8.dp))
                         }
-                        Text("Set wallpaper", textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                        Text("Set wallpaper", maxLines = 1, softWrap = false)
                     }
+                }
                 }
             }
 
@@ -851,7 +856,12 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
     @Composable
     private fun ToolButton(label: String, icon: Int, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
         // Icon only: the open panel's title names the tool, and a label would squeeze "Set wallpaper".
-        ToggleButton(checked = selected, onCheckedChange = { onClick() }, enabled = enabled) {
+        ToggleButton(
+            checked = selected,
+            onCheckedChange = { onClick() },
+            enabled = enabled,
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp),
+        ) {
             Icon(painterResource(icon), contentDescription = label, modifier = Modifier.size(22.dp))
         }
     }
