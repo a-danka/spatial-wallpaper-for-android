@@ -29,9 +29,26 @@ import kotlin.math.sqrt
  * only while the eye moves; logs GPU time per frame under "SpatialWallpaper".
  */
 class SpatialWallpaperService : WallpaperService() {
-    override fun onCreateEngine(): Engine = SpatialEngine()
+    override fun onCreateEngine(): Engine = SpatialEngine(null)
 
-    inner class SpatialEngine : Engine() {
+    /**
+     * API 36+: the engine of a wallpaper instance whose description this app returned
+     * from [Engine.onApplyWallpaper] (see [sceneDescription]): the system keeps one per
+     * instance (home, lock, its recent-wallpapers list) and passes it back here.
+     */
+    override fun onCreateEngine(description: WallpaperDescription): Engine {
+        val scene = description.content?.getString(KEY_SCENE)?.let(::File)?.takeIf { it.isFile }
+        EventLog.add(this, "engine created with description id=${description.id} scene=${scene?.name}")
+        return SpatialEngine(scene)
+    }
+
+    /**
+     * @param described the scene named by this instance's system-kept description, if any.
+     * A normal engine follows the app's current choice (which "Set wallpaper" can change
+     * directly, without the system updating the description); the description decides
+     * only in the system's preview, e.g. when the user re-applies a recent wallpaper.
+     */
+    inner class SpatialEngine(private val described: File?) : Engine() {
         // Scene, framing, tilt camera and render loop (shared with the app's preview).
         private val player = ScenePlayer(this@SpatialWallpaperService, TAG)
         @Volatile private var colors: WallpaperColors? = null
@@ -40,7 +57,7 @@ class SpatialWallpaperService : WallpaperService() {
 
         /** The system preview shows a pending choice; the real wallpaper the committed one. */
         private fun chosenScene(): File = if (isPreview) {
-            Scenes.previewScene(this@SpatialWallpaperService)
+            Scenes.previewScene(this@SpatialWallpaperService, described)
         } else {
             Scenes.wallpaperScene(this@SpatialWallpaperService, lock = isLockOnly())
         }
@@ -152,8 +169,22 @@ class SpatialWallpaperService : WallpaperService() {
 
         /** API 36+: the preview is about to be applied to `which` (home and/or lock). */
         override fun onApplyWallpaper(which: Int): WallpaperDescription? {
-            if (Scenes.commitPending(this@SpatialWallpaperService, which)) Log.i(TAG, "pending scene applied to $which")
-            return super.onApplyWallpaper(which)
+            val context = this@SpatialWallpaperService
+            // What this preview shows is what gets applied: the app's pending choice; else
+            // the scene this preview was described with (a recent wallpaper re-applied from
+            // the system's picker); else the scene it showed (picked from the system's
+            // live-wallpaper list). The last two become the app's choice for `which`.
+            val scene = Scenes.commitPendingScene(context, which)?.also { event("pending scene ${it.name} applied to $which") }
+                ?: (described ?: player.baseFile)?.takeIf { it.isFile }?.also {
+                    Scenes.setChosen(
+                        context, it,
+                        home = which == 0 || which and WallpaperManager.FLAG_SYSTEM != 0,
+                        lock = which and WallpaperManager.FLAG_LOCK != 0,
+                    )
+                    event("${if (described != null) "described" else "previewed"} scene ${it.name} applied to $which")
+                }
+                ?: return super.onApplyWallpaper(which).also { event("applied to $which without a scene") }
+            return sceneDescription(scene)
         }
 
         /** Home / lock assignment changed (e.g. the other screen got another wallpaper). */
@@ -191,8 +222,23 @@ class SpatialWallpaperService : WallpaperService() {
         }
     }
 
+    /**
+     * What the system keeps for a wallpaper instance showing `scene`: its id, a title and
+     * the scene's date for the system's wallpaper UI, and the scene's file as content.
+     */
+    private fun sceneDescription(scene: File): WallpaperDescription {
+        val date = java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM).format(java.util.Date(scene.lastModified()))
+        return WallpaperDescription.Builder()
+            .setId(scene.name.substringBefore('.'))
+            .setTitle(getString(R.string.app_name))
+            .setDescription(listOf<CharSequence>("Spatial scene", date))
+            .setContent(android.os.PersistableBundle().apply { putString(KEY_SCENE, scene.path) })
+            .build()
+    }
+
     companion object {
         const val TAG = "SpatialWallpaper"
+        private const val KEY_SCENE = "scene"  // WallpaperDescription content: the scene's file
     }
 }
 

@@ -58,7 +58,8 @@ object Scenes {
     }
 
     /** What the system's live-wallpaper preview shows: a pending choice, else the wallpaper. */
-    fun previewScene(context: Context): File = pending(context) ?: wallpaperScene(context)
+    fun previewScene(context: Context, described: File? = null): File =
+        pending(context) ?: described ?: wallpaperScene(context)
 
     fun setPending(context: Context, scene: File) {
         prefs(context).edit()
@@ -71,8 +72,11 @@ object Scenes {
      * Makes a recent pending choice the scene of the screens in `which`
      * (WallpaperManager.FLAG_SYSTEM / FLAG_LOCK; 0 = home); true if there was one.
      */
-    fun commitPending(context: Context, which: Int): Boolean {
-        val scene = pending(context) ?: return false
+    fun commitPending(context: Context, which: Int): Boolean = commitPendingScene(context, which) != null
+
+    /** [commitPending], returning the committed scene (null if there was no pending choice). */
+    fun commitPendingScene(context: Context, which: Int): File? {
+        val scene = pending(context) ?: return null
         val home = which == 0 || which and WallpaperManager.FLAG_SYSTEM != 0
         val lock = which and WallpaperManager.FLAG_LOCK != 0
         prefs(context).edit().apply {
@@ -86,7 +90,7 @@ object Scenes {
             remove(KEY_PENDING)
             remove(KEY_PENDING_AT)
         }.commit()
-        return true
+        return scene
     }
 
     /**

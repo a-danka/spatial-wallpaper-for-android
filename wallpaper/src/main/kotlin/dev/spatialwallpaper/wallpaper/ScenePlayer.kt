@@ -31,7 +31,9 @@ class ScenePlayer(private val context: Context, private val tag: String) : Senso
 
     // The scene chosen (base) and the file shown: the base, or its fit for this screen's
     // shape (Scenes.variantFile) on an unfolded foldable, a tablet or another display size.
-    private var baseFile: File? = null
+    /** The chosen scene (setScene); [sceneFile] may be its fit for another screen shape. */
+    var baseFile: File? = null
+        private set
     private var baseStamp = 0L  // its mtime: a refit rewrites the file in place
     var sceneFile: File? = null
         private set

@@ -520,8 +520,12 @@ Still open toward the §8 budget: about 7.6 ms of raster plus 1.3 ms of compute 
 - Not done yet:
   - the lock screen (it's still the static image there);
   - always-on display;
-  - per-instance scenes;
+  - per-instance scenes (done 2026-11-08, see below);
   - storing the edge depths in the `.spscene` header instead of scanning at load.
+- **Per-instance scenes (API 36, 2026-11-08):** the engine's `onApplyWallpaper` returns a `WallpaperDescription` (id = the scene's base name, title, the scene's date, content = the scene's file). The system keeps it per wallpaper instance (home, lock, its recent-wallpapers list) and passes it back through `WallpaperService.onCreateEngine(description)`.
+  - **What gets applied is what the preview shows:** the app's pending choice, else the scene of a description (a recent wallpaper re-applied from the system's picker), else the scene the preview displayed (picked from the system's live-wallpaper list). The last two also become the app's choice for that screen, so badges follow.
+  - **The description decides only in the preview.** A normal engine follows the app's choice: "Set wallpaper" can change a screen directly, and an app cannot update an instance's description (`WallpaperManager.getWallpaperInstance` and the preview intent's description extra are system APIs, absent from the public SDK).
+  - Verified on the Pixel 9: applying from the system's picker logged "previewed scene … applied to 2", and the new lock-screen engine was created with `id=photo-1793914471273`.
 - **Platform limit:** a third-party wallpaper **cannot put the lock-screen clock behind the subject** (SystemUI draws it on top). iOS's clock occlusion is out of reach. Say so in the docs and don't promise it.
 
 ### 5.4 Scene file format (`.spscene`)
