@@ -67,6 +67,31 @@ bool project(uint i, out Projected p) {
     p.centreAxis = vec4(centre, axis1);
     p.minorConic = vec4(e2, vec3(c, -b, a) / det);
     p.color = vec4(uintBitsToFloat(s.b.z), uintBitsToFloat(s.b.w), 1.0, 0.0);  // f16 pairs as-is
+    // A Display P3 photo gives SHARP (and so the splats) P3 values; the target is sRGB.
+    // Linear P3 to linear sRGB, clipped to the sRGB gamut (Android's own conversion of
+    // the photo for the thumbnails does the same). Shown as sRGB they looked washed out.
+    if (cam.color.x > 0.5) {
+        vec2 rg = unpackHalf2x16(s.b.z), bo = unpackHalf2x16(s.b.w);
+        vec3 p3 = vec3(rg, bo.x);
+        vec3 srgb = max(mat3(
+            1.2249, -0.0420, -0.0197,
+            -0.2247, 1.0419, -0.0786,
+            0.0, 0.0, 1.0979) * p3, vec3(0.0));
+        p.color.x = uintBitsToFloat(packHalf2x16(srgb.rg));
+        p.color.y = uintBitsToFloat(packHalf2x16(vec2(srgb.b, bo.y)));
+    }
+    // Highlight: a soft band of light at one depth (the editor's focus tint, the reveal's
+    // sweep), about 7% of the depth wide.
+    if (cam.debug.w > 0.0) {
+        float d = log(position.z / cam.debug.z) / 0.07;
+        float w = cam.debug.w * exp(-0.5 * d * d);
+        if (w > 0.004) {
+            vec2 rg = unpackHalf2x16(floatBitsToUint(p.color.x)), bo = unpackHalf2x16(floatBitsToUint(p.color.y));
+            vec3 rgb = mix(vec3(rg, bo.x), cam.color.yzw, 0.6 * w);
+            p.color.x = uintBitsToFloat(packHalf2x16(rgb.rg));
+            p.color.y = uintBitsToFloat(packHalf2x16(vec2(rgb.b, bo.y)));
+        }
+    }
     return true;
 }
 

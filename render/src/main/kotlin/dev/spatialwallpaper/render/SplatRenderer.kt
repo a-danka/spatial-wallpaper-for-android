@@ -23,7 +23,7 @@ data class SceneInfo(
  * Not thread-safe: create, draw and close from one thread.
  */
 class SplatRenderer private constructor(private var handle: Long) : AutoCloseable {
-    private val stats = DoubleArray(4)
+    private val stats = DoubleArray(6)
 
     /** GPU time of the previous frame in ms (-1 if unknown) and CPU time of this draw. */
     val lastGpuMs get() = stats[0]
@@ -34,6 +34,12 @@ class SplatRenderer private constructor(private var handle: Long) : AutoCloseabl
 
     /** Splats drawn in the previous frame (-1 if unknown). */
     val lastVisible get() = stats[3].toLong()
+
+    /** The last draw: 0 drawn, 1 not drawn but recovered (draw again), 2 renderer unusable. */
+    val lastStatus get() = stats[4].toInt()
+
+    /** The failing Vulkan call's VkResult when [lastStatus] isn't 0. */
+    val lastVkResult get() = stats[5].toInt()
 
     val scene: SceneInfo
         get() = nativeSceneInfo(handle).let {
@@ -58,6 +64,18 @@ class SplatRenderer private constructor(private var handle: Long) : AutoCloseabl
 
     /** Framing: the view's centre moved by (x, y) source pixels from the photo's centre. */
     fun setFrameOffset(x: Float, y: Float) = nativeSetFrameOffset(handle, x, y)
+
+    /** Look-at depth (m), the point that stays still; the scene header's until set. */
+    fun setFocus(focus: Float) = nativeSetFocus(handle, focus)
+
+    /** The scene's colours have Display P3 primaries (from a P3 photo): shown converted to sRGB. */
+    fun setDisplayP3(p3: Boolean) = nativeSetDisplayP3(handle, p3)
+
+    /** A soft band of light over the scene at `depth` (m); `strength` 0 (none) to 1. */
+    fun setHighlight(depth: Float, strength: Float) = nativeSetHighlight(handle, depth, strength)
+
+    /** The highlight's colour, linear RGB 0..1. */
+    fun setHighlightColor(r: Float, g: Float, b: Float) = nativeSetHighlightColor(handle, r, g, b)
 
     fun resize(surface: Surface) {
         nativeResize(handle, surface)?.let { error(it) }
@@ -87,6 +105,10 @@ class SplatRenderer private constructor(private var handle: Long) : AutoCloseabl
         @JvmStatic private external fun nativeSetRenderScale(handle: Long, scale: Float): String?
         @JvmStatic private external fun nativeSetDebugMode(handle: Long, mode: Int)
         @JvmStatic private external fun nativeSetFrameOffset(handle: Long, x: Float, y: Float)
+        @JvmStatic private external fun nativeSetFocus(handle: Long, focus: Float)
+        @JvmStatic private external fun nativeSetDisplayP3(handle: Long, p3: Boolean)
+        @JvmStatic private external fun nativeSetHighlight(handle: Long, depth: Float, strength: Float)
+        @JvmStatic private external fun nativeSetHighlightColor(handle: Long, r: Float, g: Float, b: Float)
         @JvmStatic private external fun nativeDestroy(handle: Long)
     }
 }

@@ -39,6 +39,10 @@ struct FrameStats {
     double projectMs = -1.0;  // ...of which the compute passes (project, scan, compact)
     int64_t visible = -1;     // splats drawn in the last completed frame
     double cpuMs = 0.0;   // CPU time of recordAndSubmit (includes waiting for the GPU)
+    // 0: drawn and presented. 1: not drawn, recovered (the swapchain was remade; draw
+    // again). 2: not drawn and can't be (device or surface lost): make a new renderer.
+    int status = 0;
+    int vkResult = 0;     // the failing call's VkResult when status != 0
 };
 
 class SplatRenderer {
@@ -67,11 +71,21 @@ public:
     // Which part of the photo the screen shows: the view's centre moved by (x, y) source
     // pixels from the photo's centre (a principal point shift; the user's framing).
     void setFrameOffset(float x, float y) { frameOffset_[0] = x; frameOffset_[1] = y; }
+    // Look-at depth (m); the scene file's header value until set. The app's editor changes
+    // it live; a fitted scene already stores the chosen focus in its header.
+    void setFocus(float focus) { if (focus > 0.0f) header_.focus = focus; }
+    // A band of light over the splats at `depth` (m); strength 0 (none) to 1.
+    void setHighlight(float depth, float strength) { highlight_[0] = depth; highlight_[1] = strength; }
+    // The highlight's colour, linear RGB (warm white until set).
+    void setHighlightColor(float r, float g, float b) { highlightColor_[0] = r; highlightColor_[1] = g; highlightColor_[2] = b; }
+    // The splat colours have Display P3 primaries (the photo was P3): converted to sRGB.
+    void setDisplayP3(bool p3) { displayP3_ = p3; }
     uint32_t width() const { return extent_.width; }
     uint32_t height() const { return extent_.height; }
 
 private:
     std::string createSwapchain();
+    bool recreateSwapchain();  // after VK_ERROR_OUT_OF_DATE_KHR or a suboptimal present
     void destroySwapchain();
     std::string createPipeline();
 
@@ -131,6 +145,10 @@ private:
     uint64_t frames_ = 0;
     int debugMode_ = 0;
     float frameOffset_[2] = {0.0f, 0.0f};
+    float highlight_[2] = {1.0f, 0.0f};
+    bool swapchainStale_ = false;
+    bool displayP3_ = false;
+    float highlightColor_[3] = {1.0f, 0.95f, 0.85f};  // the last present said the swapchain no longer matches
 };
 
 }  // namespace spatial

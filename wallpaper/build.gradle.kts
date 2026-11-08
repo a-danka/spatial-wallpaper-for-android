@@ -39,5 +39,9 @@ dependencies {
     implementation(libs.compose.ui)
     implementation(libs.compose.foundation)
     implementation(libs.activity.compose)
+    // Installs the Baseline Profile (src/main/baseline-prof.txt plus the libraries' own) on
+    // sideloaded release builds, so the library and editor start AOT-compiled.
+    implementation(libs.profileinstaller)
+    implementation(libs.material.components)
     implementation(libs.mlkit.subject.segmentation)
 }

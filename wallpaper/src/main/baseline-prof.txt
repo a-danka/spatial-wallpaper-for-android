@@ -1,0 +1,17 @@
+# Baseline Profile (hand-written): the app's own code on the startup, library and editor
+# paths, compiled ahead of time on release builds (installed by ProfileInstaller). The
+# Compose and Material libraries ship their own profiles, merged in at build time.
+# Debuggable builds ignore profiles: measure smoothness on a release build.
+HSPLdev/spatialwallpaper/wallpaper/MainActivity**->**(**)**
+HSPLdev/spatialwallpaper/wallpaper/MainActivityKt**->**(**)**
+HSPLdev/spatialwallpaper/wallpaper/TileImages;->**(**)**
+HSPLdev/spatialwallpaper/wallpaper/LibraryAndEditorKt**->**(**)**
+HSPLdev/spatialwallpaper/wallpaper/SceneEditor**->**(**)**
+HSPLdev/spatialwallpaper/wallpaper/ScenePlayer**->**(**)**
+HSPLdev/spatialwallpaper/wallpaper/RenderThread**->**(**)**
+HSPLdev/spatialwallpaper/wallpaper/ThemeKt**->**(**)**
+HSPLdev/spatialwallpaper/wallpaper/Scenes**->**(**)**
+HSPLdev/spatialwallpaper/wallpaper/SceneFramingKt;->**(**)**
+HSPLdev/spatialwallpaper/render/SplatRenderer**->**(**)**
+Ldev/spatialwallpaper/wallpaper/**;
+Ldev/spatialwallpaper/render/**;

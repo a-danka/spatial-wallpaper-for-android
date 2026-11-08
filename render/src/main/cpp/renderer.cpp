@@ -77,8 +77,11 @@ struct PushConstants {
     float view[16];       // column-major
     float intrinsics[4];  // fx, fy, cx, cy
     float viewport[4];    // width, height, eps2d, splat count
-    float debug[4];       // x: 0 normal, 1 cull all, 2 tiny quads, 3 flat fragment; y: 1 / covariance scale
+    float debug[4];       // x: 0 normal, 1 cull all, 2 tiny quads, 3 flat fragment; y: 1 / covariance scale;
+                          // z, w: highlight depth and strength
+    float color[4];       // x: 1 if the splat colours have Display P3 primaries
 };
+static_assert(sizeof(PushConstants) <= 128, "push constants: 128 bytes guaranteed");
 
 uint32_t findMemoryType(VkPhysicalDevice physical, uint32_t bits, VkMemoryPropertyFlags flags) {
     VkPhysicalDeviceMemoryProperties props;
@@ -573,10 +576,31 @@ std::string SplatRenderer::resize(ANativeWindow* window) {
     return createSwapchain();
 }
 
+bool SplatRenderer::recreateSwapchain() {
+    vkDeviceWaitIdle(device_);
+    destroySwapchain();
+    const std::string err = createSwapchain();
+    if (!err.empty()) LOGI("swapchain recreation failed: %s", err.c_str());
+    swapchainStale_ = false;
+    return err.empty();
+}
+
 FrameStats SplatRenderer::draw(float eyeX, float eyeY, float eyeZ, float zoom) {
     FrameStats stats;
     const auto cpuStart = std::chrono::steady_clock::now();
-    vkWaitForFences(device_, 1, &fence_, VK_TRUE, UINT64_MAX);
+    // Every failure is reported (status) rather than skipped silently: a frame that never
+    // presents leaves the last image on screen, and the wallpaper looked frozen for good.
+    auto fail = [&stats](int status, VkResult r, const char* what) {
+        stats.status = status;
+        stats.vkResult = int(r);
+        LOGI("frame not drawn: %s returned %d%s", what, int(r), status == 2 ? " (renderer must be remade)" : "");
+        return stats;
+    };
+    VkResult waited = vkWaitForFences(device_, 1, &fence_, VK_TRUE, UINT64_MAX);
+    if (waited != VK_SUCCESS) return fail(2, waited, "vkWaitForFences");
+    if (swapchainStale_ || !swapchain_) {
+        if (!recreateSwapchain()) return fail(2, VK_ERROR_OUT_OF_DATE_KHR, "createSwapchain");
+    }
 
     // The previous frame has finished: read its GPU time.
     if (haveTimestamps_ && frames_ > 0) {
@@ -591,7 +615,14 @@ FrameStats SplatRenderer::draw(float eyeX, float eyeY, float eyeZ, float zoom) {
 
     uint32_t imageIndex = 0;
     VkResult acquire = vkAcquireNextImageKHR(device_, swapchain_, UINT64_MAX, acquired_, VK_NULL_HANDLE, &imageIndex);
-    if (acquire != VK_SUCCESS && acquire != VK_SUBOPTIMAL_KHR) return stats;
+    if (acquire == VK_ERROR_OUT_OF_DATE_KHR) {
+        // The surface changed under the swapchain: remake it and try once more.
+        if (!recreateSwapchain()) return fail(2, acquire, "vkAcquireNextImageKHR");
+        acquire = vkAcquireNextImageKHR(device_, swapchain_, UINT64_MAX, acquired_, VK_NULL_HANDLE, &imageIndex);
+    }
+    if (acquire == VK_ERROR_OUT_OF_DATE_KHR) return fail(1, acquire, "vkAcquireNextImageKHR");
+    if (acquire != VK_SUCCESS && acquire != VK_SUBOPTIMAL_KHR) return fail(2, acquire, "vkAcquireNextImageKHR");
+    if (acquire == VK_SUBOPTIMAL_KHR) swapchainStale_ = true;  // draw this one, remake before the next
     vkResetFences(device_, 1, &fence_);
 
     // Camera: SHARP's look-at model; intrinsics scaled so the source image covers the
@@ -616,6 +647,12 @@ FrameStats SplatRenderer::draw(float eyeX, float eyeY, float eyeZ, float zoom) {
     pc.viewport[3] = float(header_.count);
     pc.debug[0] = float(debugMode_);
     pc.debug[1] = 1.0f / header_.covScale;
+    pc.debug[2] = highlight_[0] > 0.0f ? highlight_[0] : 1.0f;
+    pc.debug[3] = highlight_[1];
+    pc.color[0] = displayP3_ ? 1.0f : 0.0f;
+    pc.color[1] = highlightColor_[0];
+    pc.color[2] = highlightColor_[1];
+    pc.color[3] = highlightColor_[2];
 
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -716,7 +753,8 @@ FrameStats SplatRenderer::draw(float eyeX, float eyeY, float eyeZ, float zoom) {
     submit.pCommandBuffers = &commandBuffer_;
     submit.signalSemaphoreCount = 1;
     submit.pSignalSemaphores = &rendered_;
-    vkQueueSubmit(queue_, 1, &submit, fence_);
+    VkResult submitted = vkQueueSubmit(queue_, 1, &submit, fence_);
+    if (submitted != VK_SUCCESS) return fail(2, submitted, "vkQueueSubmit");
 
     VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
     present.waitSemaphoreCount = 1;
@@ -724,7 +762,13 @@ FrameStats SplatRenderer::draw(float eyeX, float eyeY, float eyeZ, float zoom) {
     present.swapchainCount = 1;
     present.pSwapchains = &swapchain_;
     present.pImageIndices = &imageIndex;
-    vkQueuePresentKHR(queue_, &present);
+    VkResult presented = vkQueuePresentKHR(queue_, &present);
+    if (presented == VK_ERROR_OUT_OF_DATE_KHR || presented == VK_SUBOPTIMAL_KHR) {
+        swapchainStale_ = true;
+        if (presented == VK_ERROR_OUT_OF_DATE_KHR) return fail(1, presented, "vkQueuePresentKHR");
+    } else if (presented != VK_SUCCESS) {
+        return fail(2, presented, "vkQueuePresentKHR");
+    }
 
     ++frames_;
     stats.cpuMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - cpuStart).count();

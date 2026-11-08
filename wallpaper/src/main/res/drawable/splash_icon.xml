@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The launcher icon on the splash screen, tilting once: its two photo layers move in
+     parallax (the front one further), as the wallpaper does. -->
+<animated-vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt">
+    <aapt:attr name="android:drawable">
+        <vector
+            android:width="108dp"
+            android:height="108dp"
+            android:viewportWidth="108"
+            android:viewportHeight="108">
+            <group android:name="back" android:pivotX="51" android:pivotY="48">
+                <path
+                    android:fillColor="#7FA8DC"
+                    android:pathData="M36,27 H66 A6,6 0 0 1 72,33 V63 A6,6 0 0 1 66,69 H36 A6,6 0 0 1 30,63 V33 A6,6 0 0 1 36,27 Z" />
+            </group>
+            <group android:name="front" android:pivotX="58" android:pivotY="59">
+                <path
+                    android:fillColor="#FFFFFF"
+                    android:pathData="M44,39 H72 A6,6 0 0 1 78,45 V73 A6,6 0 0 1 72,79 H44 A6,6 0 0 1 38,73 V45 A6,6 0 0 1 44,39 Z" />
+                <path
+                    android:fillColor="#2E6FB4"
+                    android:pathData="M41,76 L52,60 L59,69 L65,62 L75,76 Z" />
+                <path
+                    android:fillColor="#FFB627"
+                    android:pathData="M64,49 A4,4 0 1 0 72,49 A4,4 0 1 0 64,49 Z" />
+            </group>
+        </vector>
+    </aapt:attr>
+    <target android:name="back" android:animation="@animator/splash_tilt_back" />
+    <target android:name="front" android:animation="@animator/splash_tilt_front" />
+</animated-vector>

@@ -89,6 +89,21 @@ object Scenes {
         return true
     }
 
+    /**
+     * Makes `scene` the chosen scene of the home and/or lock screen directly, for screens
+     * whose engine is already this app's (it follows the choice when next shown).
+     */
+    fun setChosen(context: Context, scene: File, home: Boolean, lock: Boolean) {
+        val p = prefs(context)
+        val previousHome = p.getString(KEY_WALLPAPER, null)
+        p.edit().apply {
+            if (home) putString(KEY_WALLPAPER, scene.path)
+            if (lock) putString(KEY_LOCK, scene.path)
+            // Home only: keep the lock screen on what it showed before.
+            if (home && !lock && !p.contains(KEY_LOCK) && previousHome != null) putString(KEY_LOCK, previousHome)
+        }.commit()
+    }
+
     private fun pending(context: Context): File? {
         val p = prefs(context)
         val at = p.getLong(KEY_PENDING_AT, 0L)
@@ -107,6 +122,26 @@ object Scenes {
     fun photoOf(context: Context, scene: File): File? {
         val base = scene.name.removeSuffix(".spscene")
         return photosDir(context).listFiles { f -> f.nameWithoutExtension == base }?.firstOrNull()
+    }
+
+    /**
+     * True if the scene's photo is Display P3. SHARP is fed the photo's raw values, so the
+     * scene's colours then have P3 primaries. Any of a scene's files (fitted, .full, variants).
+     */
+    fun isDisplayP3(context: Context, scene: File): Boolean {
+        val base = scene.name.substringBefore('.')
+        val photo = photosDir(context).listFiles { f -> f.nameWithoutExtension == base }?.firstOrNull() ?: return false
+        val options = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeFile(photo.path, options)
+        return options.outColorSpace == android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.DISPLAY_P3)
+    }
+
+    /** The editor's Frame view for a scene (FrameView name), remembered per scene. */
+    fun frameView(context: Context, scene: File): String =
+        prefs(context).getString("frame_view:${scene.name.substringBefore('.')}", "LOCK") ?: "LOCK"
+
+    fun setFrameView(context: Context, scene: File, view: String) {
+        prefs(context).edit().putString("frame_view:${scene.name.substringBefore('.')}", view).apply()
     }
 
     /** Fraction of SHARP's motion budget reached at full tilt (TiltCamera). */

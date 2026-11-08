@@ -7,9 +7,12 @@ ndk = "29.0.14206865"
 cmake = "3.31.6"
 composeBom = "2026.09.00"
 # Material 3 Expressive (LoadingIndicator, ButtonGroup, expressive motion) is only in
-# 1.5; the BOM's stable 1.4.0 lacks it. Pinned beta (2026-10-21) over the BOM.
-material3 = "1.5.0-beta02"
+# 1.5; the BOM's stable 1.4.0 lacks it. Pinned release candidate (2026-11-04) over the BOM.
+material3 = "1.5.0-rc01"
+# Only for its Material Color Utilities (content-based schemes from a scene's photo).
+materialComponents = "1.13.0"
 activityCompose = "1.13.0"
+profileInstaller = "1.4.1"
 mlkitSubject = "16.0.0-beta1"
 
 [libraries]
@@ -19,7 +22,9 @@ compose-bom = { module = "androidx.compose:compose-bom", version.ref = "composeB
 compose-material3 = { module = "androidx.compose.material3:material3", version.ref = "material3" }
 compose-ui = { module = "androidx.compose.ui:ui" }
 compose-foundation = { module = "androidx.compose.foundation:foundation" }
+material-components = { module = "com.google.android.material:material", version.ref = "materialComponents" }
 activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activityCompose" }
+profileinstaller = { module = "androidx.profileinstaller:profileinstaller", version.ref = "profileInstaller" }
 mlkit-subject-segmentation = { module = "com.google.android.gms:play-services-mlkit-subject-segmentation", version.ref = "mlkitSubject" }
 
 [plugins]

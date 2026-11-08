@@ -1,91 +1,99 @@
 package dev.spatialwallpaper.wallpaper
 
 import android.Manifest
-import android.app.WallpaperManager
 import android.content.BroadcastReceiver
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
-import android.graphics.ImageDecoder
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Canvas
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.offset
-import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.CustomAccessibilityAction
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.customActions
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.onClick
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.ui.unit.isSpecified
+import androidx.compose.ui.unit.sp
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TopAppBar
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.selected
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearWavyProgressIndicator
-import androidx.compose.material3.LoadingIndicator
-import androidx.compose.material3.MaterialExpressiveTheme
-import androidx.compose.material3.MaterialShapes
-import androidx.compose.material3.MotionScheme
-import androidx.compose.material3.toShape
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.res.colorResource
-import androidx.compose.ui.res.painterResource
 import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.LargeTopAppBar
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LargeFlexibleTopAppBar
+import androidx.compose.material3.LinearWavyProgressIndicator
+import androidx.compose.material3.LoadingIndicator
+import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
-import androidx.compose.material3.Switch
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -93,60 +101,105 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.colorResource
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import java.io.File
 import java.text.DateFormat
 import java.util.Date
 import kotlin.concurrent.thread
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * The app (PLAN.md §6, first Compose version): model status, a library of generated
- * scenes, "New scene" through the system photo picker with generation in
- * [SceneGenerationService], and "Set" through the system live-wallpaper preview, where
- * the user picks home / lock / both. The wallpaper only changes if they confirm there
- * (see [Scenes.setPending]).
+ * The app (UX_DESIGN_SPEC.md §6): the library of scenes, "Create" through the system photo
+ * picker with generation in [SceneGenerationService], and Settings. A scene opens in
+ * the editor ([SceneEditor]), where it is adjusted and set as wallpaper.
  */
 class MainActivity : ComponentActivity() {
     private var scenes by mutableStateOf<List<File>>(emptyList())
     private var current by mutableStateOf<File?>(null)
     private var currentLock by mutableStateOf<File?>(null)
     private var missing by mutableStateOf<List<String>>(emptyList())
-    private var progress by mutableStateOf<String?>(null)  // non-null while generating or refitting
-    private var busyTitle by mutableStateOf("Creating scene")
+    private var progress by mutableStateOf<Progress?>(null)  // non-null while generating
+    private var generating by mutableStateOf<File?>(null)  // the photo being turned into a scene
     private var lastMessage by mutableStateOf<String?>(null)
     private var installing by mutableStateOf<Pair<String, Float>?>(null)  // model copy status
     private var options by mutableStateOf(Scenes.Options())
     private var onboarded by mutableStateOf(true)
-    private var framing by mutableStateOf<FrameSpec?>(null)  // the Frame editor, when open
+    private var showSettings by mutableStateOf(false)
+    private var editor by mutableStateOf<SceneEditor?>(null)  // the open scene
+
+    private fun open(scene: File, reveal: Boolean = false) {
+        if (editor != null) return
+        editor = SceneEditor(this, scene, reveal).also { it.setShown(true) }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        editor?.setShown(true)
+    }
+
+    /** Out of sight: free the thumbnails (about 2.5 MB each), memory generation can use. */
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) TileImages.clear()
+    }
+
+    override fun onPause() {
+        editor?.setShown(false)
+        super.onPause()
+    }
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             val text = intent.getStringExtra(SceneGenerationService.EXTRA_TEXT)
-            val done = intent.getStringExtra(SceneGenerationService.EXTRA_SCENE) != null ||
-                intent.getBooleanExtra(SceneGenerationService.EXTRA_FAILED, false)
+            val scene = intent.getStringExtra(SceneGenerationService.EXTRA_SCENE)
+            val done = scene != null || intent.getBooleanExtra(SceneGenerationService.EXTRA_FAILED, false)
             if (done) {
+                cancelRequested = false
                 progress = null
-                lastMessage = text
+                generating = null
                 refresh()
-            } else {
-                busyTitle = "Creating scene"
-                progress = text
+                // The reveal (§5.1): a new scene opens in the editor if the app is in front.
+                if (scene != null && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                    open(File(scene), reveal = true)
+                } else {
+                    lastMessage = text
+                }
+            } else if (text != null) {
+                progress = progress.advance(text)
             }
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Let the splash icon finish its tilt (900 ms) before the splash fades out.
+        splashScreen.setOnExitAnimationListener { view ->
+            val left = view.iconAnimationStart?.let { start ->
+                (start.toEpochMilli() + (view.iconAnimationDuration?.toMillis() ?: 0L) - System.currentTimeMillis()).coerceIn(0L, 900L)
+            } ?: 0L
+            view.animate().alpha(0f).setStartDelay(left).setDuration(200).withEndAction { view.remove() }.start()
+        }
         enableEdgeToEdge()
         if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 0)
@@ -156,48 +209,52 @@ class MainActivity : ComponentActivity() {
         handleShare(intent)
         setContent {
             SpatialTheme {
-                if (!onboarded) {
-                    Welcome(
+                when {
+                    !onboarded -> Welcome(
                         missing = missing,
                         installing = installing,
                         lastMessage = lastMessage,
                         onInstall = ::installModel,
                         onDone = { Scenes.setOnboarded(this); onboarded = true },
                     )
-                    return@SpatialTheme
+                    showSettings -> SettingsScreen(
+                        options = options,
+                        onOptions = { Scenes.setOptions(this, it); options = it },
+                        missing = missing,
+                        installing = installing,
+                        busy = progress != null,
+                        onInstall = ::installModel,
+                        onBack = { showSettings = false },
+                    )
+                    else -> LibraryAndEditor(
+                        editor = editor,
+                        onEditorClosed = { editor = null; refresh() },
+                    ) {
+                        Library(
+                            scenes = scenes,
+                            current = current,
+                            currentLock = currentLock,
+                            missing = missing,
+                            progress = progress,
+                            generating = generating,
+                            installing = installing,
+                            message = lastMessage,
+                            onMessageShown = { lastMessage = null },
+                            canRetry = retryPhoto != null,
+                            onRetry = ::retry,
+                            onRetryDismissed = ::dropRetry,
+                            onPicked = ::startGeneration,
+                            onOpen = { open(it) },
+                            onInstall = ::installModel,
+                            onCancel = {
+                                cancelRequested = true
+                                SceneGenerationService.cancel(this)
+                            },
+                            onSettings = { showSettings = true },
+                            onDelete = { files -> files.forEach { Scenes.delete(this, it) }; refresh() },
+                        )
+                    }
                 }
-                App(
-                    scenes = scenes,
-                    current = current,
-                    currentLock = currentLock,
-                    missing = missing,
-                    progress = progress,
-                    busyTitle = busyTitle,
-                    lastMessage = lastMessage,
-                    installing = installing,
-                    onPicked = ::startGeneration,
-                    onSet = ::applyScene,
-                    onDelete = { Scenes.delete(this, it); refresh() },
-                    onInstall = ::installModel,
-                    intensityOf = { scene ->
-                        if (Scenes.fullOf(this, scene) == null) null else Scenes.settings(this, scene).intensity
-                    },
-                    onDepth = ::adjustDepth,
-                    autoDepthOf = { scene ->
-                        val bounds = windowManager.maximumWindowMetrics.bounds
-                        Scenes.autoDepth(this, scene, minOf(bounds.width(), bounds.height()), maxOf(bounds.width(), bounds.height()))
-                    },
-                    onFocus = { scene, point -> adjustFocus(scene, point) },
-                    onSubjectFocus = { adjustFocus(it, null, subject = true) },
-                    onPreview = { startActivity(ScenePreviewActivity.intent(this, it)) },
-                    framing = framing,
-                    onFrame = ::openFrame,
-                    onFrameApply = { scene, x, y -> framing = null; applyFrame(scene, x, y) },
-                    onFrameDismiss = { framing = null },
-                    onCancel = { SceneGenerationService.cancel(this) },
-                    options = options,
-                    onOptions = { Scenes.setOptions(this, it); options = it },
-                )
             }
         }
     }
@@ -214,7 +271,7 @@ class MainActivity : ComponentActivity() {
         intent.action = null  // handle once, not again on recreation
         when {
             Scenes.missingStages(this).isNotEmpty() -> lastMessage = "Install the model first, then share the photo again."
-            progress != null -> lastMessage = "A scene is already being created; share the photo again when it's done."
+            progress != null -> lastMessage = "A scene is already being created. Share the photo again when it's done."
             else -> startGeneration(uri)
         }
     }
@@ -222,23 +279,95 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         registerReceiver(receiver, IntentFilter(SceneGenerationService.ACTION_PROGRESS), RECEIVER_NOT_EXPORTED)
+        // Watch the generation process (also one started later): see generationLost.
+        bindService(Intent(this, SceneGenerationService::class.java), watcher, 0)
+        // It may have died while the app was in the background.
+        if (progress != null && generating != null && !generatorAlive()) generationLost()
         refresh()
     }
 
     override fun onStop() {
+        unbindService(watcher)
         unregisterReceiver(receiver)
         super.onStop()
     }
 
+    private var cancelRequested = false
+    private var retryPhoto by mutableStateOf<File?>(null)  // a lost generation's photo, for "Retry"
+
+    private fun retry() {
+        val photo = retryPhoto?.takeIf { it.isFile } ?: return
+        retryPhoto = null
+        cancelRequested = false
+        lastMessage = null
+        progress = Progress("Getting ready", 0f)
+        generateFrom(photo)
+    }
+
+    private fun dropRetry() {
+        retryPhoto?.delete()
+        retryPhoto = null
+    }
+
+    private val watcher = object : android.content.ServiceConnection {
+        override fun onServiceConnected(name: android.content.ComponentName?, service: android.os.IBinder?) = Unit
+        override fun onServiceDisconnected(name: android.content.ComponentName?) {
+            // The generation process ended. Normally after reporting (done, failed or
+            // cancelled, which already cleared the progress); otherwise it was killed.
+            if (progress != null && generating != null) generationLost()
+        }
+    }
+
+    private fun generatorAlive(): Boolean =
+        getSystemService(android.app.ActivityManager::class.java).runningAppProcesses.orEmpty()
+            .any { it.processName == "$packageName:generate" }
+
+    /**
+     * The generation process died without reporting (Android's low-memory killer, under
+     * memory pressure from other apps, took it twice at 3.3-3.6 GB): end the progress,
+     * remove what it left half-made, and say why.
+     */
+    private fun generationLost() {
+        val photo = generating
+        progress = null
+        generating = null
+        val base = photo?.nameWithoutExtension
+        if (base != null) Scenes.scenesDir(this).listFiles { f -> f.name.startsWith("$base.") }?.forEach { it.delete() }
+        val exit = getSystemService(android.app.ActivityManager::class.java)
+            .getHistoricalProcessExitReasons(packageName, 0, 5)
+            .firstOrNull { it.processName == "$packageName:generate" && System.currentTimeMillis() - it.timestamp < 10 * 60_000 }
+        val reason = exit?.reason
+        EventLog.add(this, "app: generation process ended without a result (exit reason $reason, ${exit?.description})")
+        lastMessage = when {
+            cancelRequested -> "Scene creation cancelled"
+            reason == android.app.ApplicationExitInfo.REASON_LOW_MEMORY ->
+                "The phone ran low on memory, so Android stopped creating the scene. Close some apps, then retry."
+            else -> "Creating the scene stopped unexpectedly."
+        }
+        // Keep the photo copy for "Retry" (deleted if the message is dismissed).
+        if (cancelRequested) photo?.delete() else retryPhoto = photo
+        cancelRequested = false
+        refresh()
+    }
+
     private fun refresh() {
         scenes = Scenes.library(this)
-        current = Scenes.chosenScene(this)
-        currentLock = Scenes.chosenScene(this, lock = true)
+        // Badges show what Android actually uses: the user may have set another wallpaper
+        // (e.g. a photo for home) since choosing a scene here.
+        val wm = android.app.WallpaperManager.getInstance(this)
+        val ours = android.content.ComponentName(this, SpatialWallpaperService::class.java)
+        val homeOurs = wm.getWallpaperInfo(android.app.WallpaperManager.FLAG_SYSTEM)?.component == ours
+        val lockInfo = wm.getWallpaperInfo(android.app.WallpaperManager.FLAG_LOCK)
+        // No separate lock wallpaper: the lock screen shows the home one.
+        val lockOurs = lockInfo?.component == ours || (wm.getWallpaperId(android.app.WallpaperManager.FLAG_LOCK) < 0 && homeOurs)
+        current = Scenes.chosenScene(this).takeIf { homeOurs }
+        currentLock = Scenes.chosenScene(this, lock = true).takeIf { lockOurs }
         missing = Scenes.missingStages(this)
     }
 
     private fun startGeneration(uri: Uri) {
-        progress = "Copying photo"
+        cancelRequested = false
+        progress = Progress("Getting ready", 0f)
         lastMessage = null
         thread {
             // A private copy with its EXIF (orientation, focal length) intact.
@@ -254,18 +383,24 @@ class MainActivity : ComponentActivity() {
             runOnUiThread {
                 if (!copied) {
                     progress = null
-                    lastMessage = "Could not read the photo"
+                    lastMessage = "Couldn't read that photo."
                     return@runOnUiThread
                 }
-                progress = "Starting"
-                // The wallpaper is portrait: fit the scene to the screen's portrait size.
-                val bounds = windowManager.maximumWindowMetrics.bounds
-                SceneGenerationService.start(
-                    this, photo,
-                    minOf(bounds.width(), bounds.height()), maxOf(bounds.width(), bounds.height()),
-                )
+                generateFrom(photo)
             }
         }
+    }
+
+    /** Starts generating from the app's copy of a photo. */
+    private fun generateFrom(photo: File) {
+        dropRetry()
+        generating = photo
+        // The wallpaper is portrait: fit the scene to the screen's portrait size.
+        val bounds = windowManager.maximumWindowMetrics.bounds
+        SceneGenerationService.start(
+            this, photo,
+            minOf(bounds.width(), bounds.height()), maxOf(bounds.width(), bounds.height()),
+        )
     }
 
     private fun installModel(tree: Uri) {
@@ -274,7 +409,7 @@ class MainActivity : ComponentActivity() {
         thread {
             val message = try {
                 ModelInstaller.install(this, tree) { text, fraction -> runOnUiThread { installing = text to fraction } }
-                "Model installed. The first scene compiles the GPU programs, so it takes a few minutes longer."
+                "Model installed. The first scene takes a few minutes longer while the GPU programs are prepared."
             } catch (e: Exception) {
                 "Model not installed: ${e.message}"
             }
@@ -285,151 +420,6 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-
-    private fun adjustDepth(scene: File, intensity: Float) {
-        busyTitle = "Adjusting depth"
-        progress = "Fitting the scene to the new motion range"
-        lastMessage = null
-        val bounds = windowManager.maximumWindowMetrics.bounds
-        thread {
-            val message = runCatching {
-                val settings = Scenes.settings(this, scene).copy(intensity = intensity)
-                Scenes.refit(this, scene, settings, minOf(bounds.width(), bounds.height()), maxOf(bounds.width(), bounds.height()))
-            }.fold(
-                { "Depth set to ${(intensity * 100).toInt()}%." + if (scene == current) " The wallpaper updates the next time it is shown." else "" },
-                { "Could not adjust the depth: ${it.message}" },
-            )
-            runOnUiThread {
-                progress = null
-                lastMessage = message
-                refresh()
-            }
-        }
-    }
-
-    /**
-     * New focus or framing: if the scene's Depth is still the automatic one, measure it
-     * again for them and use the new value (on this background thread, about 3 s).
-     */
-    private fun followAuto(scene: File, settings: Scenes.Settings): Scenes.Settings {
-        val old = Scenes.settings(this, scene)
-        if (!Scenes.followsAuto(old)) return settings
-        val full = Scenes.fullOf(this, scene) ?: return settings
-        val bounds = windowManager.maximumWindowMetrics.bounds
-        return Scenes.withAutoDepth(full, settings, minOf(bounds.width(), bounds.height()), maxOf(bounds.width(), bounds.height()), apply = true)
-    }
-
-    /** Opens the Frame editor: the window the screen shows, and how far it can move. */
-    private fun openFrame(scene: File) {
-        val bounds = windowManager.maximumWindowMetrics.bounds
-        val screenW = minOf(bounds.width(), bounds.height())
-        val screenH = maxOf(bounds.width(), bounds.height())
-        thread {
-            val spec = runCatching {
-                val full = Scenes.fullOf(this, scene) ?: error("no unpruned copy")
-                val settings = Scenes.settings(this, scene)
-                val raw = readSceneGeometry(full)
-                val geometry = settings.focus?.let { raw.copy(focus = it) } ?: raw
-                val edges = edgeDepths(full, raw)
-                val camera = TiltCamera(intensity = settings.intensity)
-                val eyeX = camera.maxEyeXFraction * geometry.maxLateral
-                val eyeY = camera.maxEyeYFraction * geometry.maxLateral
-                val dolly = camera.maxDollyFraction * geometry.maxMedial
-                val (slackX, slackY) = frameSlack(geometry, edges, screenW, screenH, eyeX, eyeY, dolly)
-                val zoom = overscanZoom(geometry, edges, screenW, screenH, eyeX, eyeY, dolly)
-                val cover = maxOf(screenW / geometry.width.toFloat(), screenH / geometry.height.toFloat())
-                FrameSpec(
-                    scene = scene,
-                    sourceW = geometry.width.toFloat(),
-                    sourceH = geometry.height.toFloat(),
-                    windowW = screenW / (cover * zoom),
-                    windowH = screenH / (cover * zoom),
-                    slackX = slackX,
-                    slackY = slackY,
-                    offsetX = settings.frameX.coerceIn(-slackX, slackX),
-                    offsetY = settings.frameY.coerceIn(-slackY, slackY),
-                )
-            }
-            runOnUiThread {
-                spec.onSuccess { framing = it }.onFailure { lastMessage = "Could not open the framing: ${it.message}" }
-            }
-        }
-    }
-
-    private fun applyFrame(scene: File, x: Float, y: Float) {
-        busyTitle = "Framing"
-        progress = "Fitting the scene to the new framing"
-        lastMessage = null
-        val bounds = windowManager.maximumWindowMetrics.bounds
-        thread {
-            val message = runCatching {
-                val settings = followAuto(scene, Scenes.settings(this, scene).copy(frameX = x, frameY = y))
-                Scenes.refit(this, scene, settings, minOf(bounds.width(), bounds.height()), maxOf(bounds.width(), bounds.height()))
-            }.fold(
-                { "Framing saved." + if (scene == current || scene == currentLock) " The wallpaper updates the next time it is shown." else "" },
-                { "Could not change the framing: ${it.message}" },
-            )
-            runOnUiThread {
-                progress = null
-                lastMessage = message
-                refresh()
-            }
-        }
-    }
-
-    /** Focus on what is at (u, v) of the photo; null = on the subject (ML Kit), else SHARP's default. */
-    private fun adjustFocus(scene: File, point: Pair<Float, Float>?, subject: Boolean = false) {
-        busyTitle = "Setting focus"
-        progress = "Fitting the scene around the new focus"
-        lastMessage = null
-        val bounds = windowManager.maximumWindowMetrics.bounds
-        thread {
-            val message = runCatching {
-                val full = Scenes.fullOf(this, scene) ?: error("no unpruned copy")
-                val focus = when {
-                    point != null -> depthAt(full, readSceneGeometry(full), point.first, point.second)
-                        ?: error("nothing to focus on there")
-                    subject -> Scenes.photoOf(this, scene)?.let { SubjectFocus.focusOf(this, it, full) }
-                        ?: error("no clear subject found in this photo")
-                    else -> null
-                }
-                val settings = followAuto(scene, Scenes.settings(this, scene).copy(focus = focus))
-                Scenes.refit(this, scene, settings, minOf(bounds.width(), bounds.height()), maxOf(bounds.width(), bounds.height()))
-                focus
-            }.fold(
-                { focus ->
-                    (if (focus == null) "Focus reset." else "Focus set at %.1f m: that point stays still as you tilt.".format(focus)) +
-                        if (scene == current || scene == currentLock) " The wallpaper updates the next time it is shown." else ""
-                },
-                { "Could not set the focus: ${it.message}" },
-            )
-            runOnUiThread {
-                progress = null
-                lastMessage = message
-                refresh()
-            }
-        }
-    }
-
-    private fun applyScene(scene: File) {
-        Scenes.setPending(this, scene)
-        // The system's live-wallpaper preview, with its own home / lock / both choice.
-        startActivity(
-            Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER).putExtra(
-                WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT,
-                ComponentName(this, SpatialWallpaperService::class.java),
-            ),
-        )
-    }
-}
-
-@Composable
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-private fun SpatialTheme(content: @Composable () -> Unit) {
-    val context = LocalContext.current
-    val colors = if (isSystemInDarkTheme()) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-    // Material 3 Expressive: dynamic colour with the expressive (springier) motion scheme.
-    MaterialExpressiveTheme(colorScheme = colors, motionScheme = MotionScheme.expressive(), content = content)
 }
 
 /** First run: what the app does and what to expect, and the model install. */
@@ -462,13 +452,13 @@ private fun Welcome(
                     .clip(MaterialShapes.Cookie9Sided.toShape())
                     .background(colorResource(R.color.ic_launcher_background)),
             )
-            Text("Spatial Wallpaper", style = MaterialTheme.typography.displaySmall)
+            Text("Spatial Wallpaper", style = MaterialTheme.typography.displaySmallEmphasized)
             Text(
                 "Turn a photo into a 3D scene that moves gently as you tilt your phone, as your wallpaper.",
                 style = MaterialTheme.typography.bodyLarge,
             )
             WelcomePoint("On this phone", "Each scene is generated on the phone in about a minute. Nothing is uploaded.")
-            WelcomePoint("Make it yours", "Pick the depth and what stays in focus; preview it before you set it.")
+            WelcomePoint("Make it yours", "Pick the depth and what stays in focus, and preview it before you set it.")
             WelcomePoint("Gentle on battery", "The wallpaper only draws while it moves, and stops when the phone is still.")
             when {
                 installing != null -> {
@@ -495,7 +485,7 @@ private fun Welcome(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Button(onClick = onDone, enabled = installing == null, modifier = Modifier.fillMaxWidth()) {
+            Button(onClick = onDone, enabled = installing == null, modifier = Modifier.fillMaxWidth().height(56.dp)) {
                 Text("Get started")
             }
         }
@@ -510,172 +500,468 @@ private fun WelcomePoint(title: String, body: String) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+/** The library (§6.2): scene tiles in the screen's own shape, "Create", and status. */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun App(
+private fun Library(
     scenes: List<File>,
     current: File?,
     currentLock: File?,
     missing: List<String>,
-    progress: String?,
-    busyTitle: String,
-    lastMessage: String?,
+    progress: Progress?,
+    generating: File?,
     installing: Pair<String, Float>?,
+    message: String?,
+    onMessageShown: () -> Unit,
+    canRetry: Boolean,
+    onRetry: () -> Unit,
+    onRetryDismissed: () -> Unit,
     onPicked: (Uri) -> Unit,
-    onSet: (File) -> Unit,
-    onDelete: (File) -> Unit,
+    onOpen: (File) -> Unit,
     onInstall: (Uri) -> Unit,
-    intensityOf: (File) -> Float?,
-    onDepth: (File, Float) -> Unit,
-    /** The scene's automatic Depth (may take seconds: call off the main thread). */
-    autoDepthOf: (File) -> Float?,
-    onFocus: (File, Pair<Float, Float>?) -> Unit,
-    onSubjectFocus: (File) -> Unit,
-    onPreview: (File) -> Unit,
-    framing: FrameSpec?,
-    onFrame: (File) -> Unit,
-    onFrameApply: (File, Float, Float) -> Unit,
-    onFrameDismiss: () -> Unit,
     onCancel: () -> Unit,
-    options: Scenes.Options,
-    onOptions: (Scenes.Options) -> Unit,
+    onSettings: () -> Unit,
+    onDelete: (List<File>) -> Unit,
 ) {
+    // Selection (long-press a tile): delete several scenes at once.
+    var selected by remember { mutableStateOf(emptySet<String>()) }
+    val selecting = selected.isNotEmpty()
+    var confirmDelete by remember { mutableStateOf(false) }
+    LaunchedEffect(scenes) { selected = selected.filterTo(HashSet()) { p -> scenes.any { it.path == p } } }
+    BackHandler(enabled = selecting) { selected = emptySet() }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
         uri?.let(onPicked)
     }
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
         uri?.let(onInstall)
     }
-    var toDelete by remember { mutableStateOf<File?>(null) }
-    var toAdjust by remember { mutableStateOf<Pair<File, Float>?>(null) }
-    var toFocus by remember { mutableStateOf<File?>(null) }
+    val pick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
-    val busy = progress != null || installing != null
-    val canGenerate = missing.isEmpty() && !busy
+    val grid = rememberLazyGridState()
+    val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(message) {
+        if (message != null) {
+            val retrying = canRetry
+            val result = snackbar.showSnackbar(
+                message,
+                actionLabel = if (retrying) "Retry" else null,
+                withDismissAction = retrying,
+                duration = if (retrying) androidx.compose.material3.SnackbarDuration.Indefinite
+                else androidx.compose.material3.SnackbarDuration.Short,
+            )
+            onMessageShown()
+            if (retrying) {
+                if (result == androidx.compose.material3.SnackbarResult.ActionPerformed) onRetry() else onRetryDismissed()
+            }
+        }
+    }
+    val canCreate = missing.isEmpty() && progress == null && installing == null
+    val empty = scenes.isEmpty() && progress == null
+    // "Create" with its label at the top of the list, an icon once scrolled.
+    val atTop by remember { derivedStateOf { grid.firstVisibleItemIndex == 0 && grid.firstVisibleItemScrollOffset < 40 } }
 
     Scaffold(
         modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
-        topBar = { LargeTopAppBar(title = { Text("Spatial Wallpaper") }, scrollBehavior = scroll) },
+        topBar = {
+            if (selecting) TopAppBar(
+                title = { Text("${selected.size} selected") },
+                navigationIcon = {
+                    IconButton(onClick = { selected = emptySet() }) {
+                        Icon(painterResource(R.drawable.ic_close), contentDescription = "Cancel selection")
+                    }
+                },
+                actions = {
+                    IconButton(onClick = { confirmDelete = true }) {
+                        Icon(painterResource(R.drawable.ic_delete), contentDescription = "Delete selected")
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+            ) else LargeFlexibleTopAppBar(
+                title = { AppLogo() },
+                actions = {
+                    IconButton(onClick = onSettings) {
+                        Icon(painterResource(R.drawable.ic_settings), contentDescription = "Settings")
+                    }
+                },
+                scrollBehavior = scroll,
+            )
+        },
+        snackbarHost = { SnackbarHost(snackbar) },
         floatingActionButton = {
-            if (canGenerate) {
+            if (canCreate && !empty && !selecting) {
                 ExtendedFloatingActionButton(
-                    onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                    onClick = pick,
+                    expanded = atTop,
                     icon = { Icon(painterResource(R.drawable.ic_add), contentDescription = null) },
-                    text = { Text("New scene") },
+                    text = { Text("Create") },
                 )
             }
         },
     ) { padding ->
+        if (empty && installing == null && missing.isEmpty()) {
+            EmptyLibrary(onPick = pick, modifier = Modifier.padding(padding))
+            return@Scaffold
+        }
         LazyVerticalGrid(
+            state = grid,
             // Two columns on a phone, more on tablets and unfolded foldables.
-            columns = GridCells.Adaptive(minSize = 160.dp),
+            columns = GridCells.Adaptive(minSize = 150.dp),
             contentPadding = PaddingValues(
                 start = 16.dp, end = 16.dp,
                 top = padding.calculateTopPadding() + 8.dp,
                 bottom = padding.calculateBottomPadding() + 96.dp,
             ),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
             if (installing != null) {
-                item(span = { GridItemSpan(2) }) { InstallCard(installing.first, installing.second) }
+                item(span = { GridItemSpan(maxLineSpan) }) { InstallCard(installing.first, installing.second) }
             } else if (missing.isNotEmpty()) {
-                item(span = { GridItemSpan(2) }) { ModelCard(onInstall = { folderPicker.launch(null) }) }
+                item(span = { GridItemSpan(maxLineSpan) }) { ModelCard(onInstall = { folderPicker.launch(null) }) }
             }
             if (progress != null) {
-                item(span = { GridItemSpan(2) }) {
-                    ProgressCard(busyTitle, progress, onCancel = if (busyTitle == "Creating scene") onCancel else null)
-                }
-            } else if (lastMessage != null) {
-                item(span = { GridItemSpan(2) }) { InfoCard("Last run", lastMessage) }
-            }
-            if (scenes.isEmpty()) {
-                item(span = { GridItemSpan(2) }) {
-                    InfoCard(
-                        "No scenes yet",
-                        "Tap New scene and pick a photo. It becomes a 3D scene that moves as you tilt the phone; " +
-                            "generation runs on the phone and takes about a minute.",
-                    )
-                }
+                item(key = "generating") { GeneratingTile(generating, progress, onCancel) }
             }
             items(scenes, key = { it.path to it.lastModified() }) { scene ->
-                val intensity = intensityOf(scene)
-                SceneCard(
-                    scene = scene,
-                    isHome = scene == current,
-                    isLock = scene == currentLock,
-                    busy = busy,
-                    intensity = intensity,
-                    onSet = { onSet(scene) },
-                    onDepth = { intensity?.let { toAdjust = scene to it } },
-                    onFocus = { toFocus = scene },
-                    onPreview = { onPreview(scene) },
-                    onFrame = { onFrame(scene) },
-                    onDelete = { toDelete = scene },
+                val toggle = { selected = if (scene.path in selected) selected - scene.path else selected + scene.path }
+                SceneTile(
+                    scene, isHome = scene == current, isLock = scene == currentLock,
+                    selecting = selecting, selected = scene.path in selected,
+                    onOpen = { if (selecting) toggle() else onOpen(scene) },
+                    onLongPress = toggle,
                 )
-            }
-            item(span = { GridItemSpan(2) }) { OptionsCard(options, onOptions) }
-            item(span = { GridItemSpan(2) }) {
-                // A grid item stacks its children like a Box: lay them out in a column.
-                Column(Modifier.padding(top = 8.dp)) {
-                    Text(
-                        "Model: Apple SHARP, under the Apple Machine Learning Research Model License (research use only). " +
-                            "Scenes are generated on this phone; nothing is uploaded.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    if (missing.isEmpty() && !busy) {
-                        TextButton(onClick = { folderPicker.launch(null) }) { Text("Reinstall model") }
-                    }
-                }
             }
         }
     }
 
-    framing?.let { spec ->
-        FrameDialog(
-            spec = spec,
-            onDismiss = onFrameDismiss,
-            onApply = { x, y -> onFrameApply(spec.scene, x, y) },
-        )
-    }
-
-    toFocus?.let { scene ->
-        FocusDialog(
-            scene = scene,
-            onDismiss = { toFocus = null },
-            onApply = { onFocus(scene, it); toFocus = null },
-            onSubject = { onSubjectFocus(scene); toFocus = null },
-        )
-    }
-
-    toAdjust?.let { (scene, initial) ->
-        DepthDialog(
-            initial = initial,
-            autoDepth = { autoDepthOf(scene) },
-            onDismiss = { toAdjust = null },
-            onApply = { onDepth(scene, it); toAdjust = null },
-        )
-    }
-
-    toDelete?.let { scene ->
+    if (confirmDelete) {
+        val chosen = scenes.filter { it.path in selected }
+        val inUse = chosen.filter { it == current || it == currentLock }
+        val deletable = chosen - inUse.toSet()
         AlertDialog(
-            onDismissRequest = { toDelete = null },
-            title = { Text("Delete this scene?") },
-            text = { Text("The scene and its copy of the photo are removed from the app. The photo in your gallery stays.") },
-            confirmButton = { TextButton(onClick = { onDelete(scene); toDelete = null }) { Text("Delete") } },
-            dismissButton = { TextButton(onClick = { toDelete = null }) { Text("Cancel") } },
+            onDismissRequest = { confirmDelete = false },
+            title = { Text(if (deletable.isEmpty()) "These scenes are your wallpaper" else if (deletable.size == 1) "Delete 1 scene?" else "Delete ${deletable.size} scenes?") },
+            text = {
+                Text(
+                    when {
+                        deletable.isEmpty() -> "Set another wallpaper first, then delete them."
+                        inUse.isNotEmpty() -> "Your current wallpaper is kept. The photos stay in your gallery."
+                        else -> "The photos stay in your gallery."
+                    },
+                )
+            },
+            confirmButton = {
+                if (deletable.isEmpty()) TextButton(onClick = { confirmDelete = false }) { Text("OK") }
+                else TextButton(onClick = {
+                    confirmDelete = false
+                    selected = emptySet()
+                    onDelete(deletable)
+                }) { Text("Delete") }
+            },
+            dismissButton = { if (deletable.isNotEmpty()) TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
         )
     }
 }
 
+/**
+ * The app's wordmark in the library's top bar: a mark of two layered Material shapes (a
+ * photo with depth) and "Spatial Wallpaper" in Google Sans Flex, the first word heavy,
+ * wide and fully rounded, the second light. Coloured from the dynamic scheme; sized from
+ * the top bar's title style, so it shrinks with the bar as the list scrolls.
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, androidx.compose.ui.text.ExperimentalTextApi::class)
 @Composable
-private fun InfoCard(title: String, body: String) {
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
-            Text(body, style = MaterialTheme.typography.bodyMedium)
+private fun AppLogo() {
+    val size = LocalTextStyle.current.fontSize.takeIf { it.isSpecified } ?: 28.sp
+    val colors = MaterialTheme.colorScheme
+    fun flex(weight: Int, width: Float) = androidx.compose.ui.text.font.FontFamily(
+        androidx.compose.ui.text.font.Font(
+            R.font.google_sans_flex,
+            weight = androidx.compose.ui.text.font.FontWeight(weight),
+            variationSettings = androidx.compose.ui.text.font.FontVariation.Settings(
+                androidx.compose.ui.text.font.FontVariation.weight(weight),
+                androidx.compose.ui.text.font.FontVariation.width(width),
+                androidx.compose.ui.text.font.FontVariation.Setting("ROND", 100f),
+            ),
+        ),
+    )
+    val heavy = remember { flex(820, 112f) }
+    val light = remember { flex(380, 100f) }
+    val markSize = with(LocalDensity.current) { (size * 1.45f).toDp() }
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.semantics(mergeDescendants = true) {}) {
+        Box(Modifier.size(markSize)) {
+            // Back layer, up and to the left; front layer over it, down and to the right.
+            Box(
+                Modifier.fillMaxSize(0.78f).align(Alignment.TopStart)
+                    .graphicsLayer { rotationZ = -12f }
+                    .clip(MaterialShapes.Cookie9Sided.toShape())
+                    .background(colors.tertiaryContainer),
+            )
+            Box(
+                Modifier.fillMaxSize(0.7f).align(Alignment.BottomEnd)
+                    .clip(MaterialShapes.Sunny.toShape())
+                    .background(colors.primary),
+            )
+            Box(
+                Modifier.fillMaxSize(0.2f).align(Alignment.BottomEnd)
+                    .offset(x = -markSize * 0.2f, y = -markSize * 0.22f)
+                    .clip(androidx.compose.foundation.shape.CircleShape)
+                    .background(colors.onPrimary),
+            )
+        }
+        Spacer(Modifier.width(markSize * 0.28f))
+        Text(
+            androidx.compose.ui.text.buildAnnotatedString {
+                withStyle(androidx.compose.ui.text.SpanStyle(fontFamily = heavy, color = colors.primary)) { append("Spatial") }
+                append(" ")
+                withStyle(androidx.compose.ui.text.SpanStyle(fontFamily = light, color = colors.onSurface)) { append("Wallpaper") }
+            },
+            fontSize = size,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+/** The screen's portrait aspect (width / height): tiles show the wallpaper's true shape. */
+@Composable
+private fun screenAspect(): Float {
+    val bounds = LocalContext.current.getSystemService(android.view.WindowManager::class.java).maximumWindowMetrics.bounds
+    return minOf(bounds.width(), bounds.height()).toFloat() / maxOf(bounds.width(), bounds.height())
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun SceneTile(
+    scene: File,
+    isHome: Boolean,
+    isLock: Boolean,
+    selecting: Boolean,
+    selected: Boolean,
+    onOpen: () -> Unit,
+    onLongPress: () -> Unit,
+) {
+    val haptics = LocalHapticFeedback.current
+    val context = LocalContext.current
+    val aspect = screenAspect()
+    val thumbnail by produceState(TileImages.cached(scene), scene) {
+        if (value == null) value = withContext(Dispatchers.IO) { TileImages.load(context, scene, aspect) }
+    }
+    val date = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(scene.lastModified()))
+    val badge = when {
+        isHome && isLock -> "Home & lock"
+        isHome -> "Home"
+        isLock -> "Lock"
+        else -> null
+    }
+    // Corners tighten while pressed and spring back (§3.5).
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val corner by animateDpAsState(if (pressed || selected) 16.dp else 28.dp, MaterialTheme.motionScheme.fastSpatialSpec(), label = "corner")
+    // A selected tile shrinks inside its cell, as in Photos.
+    val scale by animateFloatAsState(if (selected) 0.88f else 1f, MaterialTheme.motionScheme.fastSpatialSpec(), label = "scale")
+    val shape = RoundedCornerShape(corner)
+    Box(Modifier.fillMaxWidth().aspectRatio(aspect)) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .combinedClickable(
+                interactionSource = interaction,
+                indication = androidx.compose.material3.ripple(),
+                role = Role.Button,
+                onLongClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onLongPress()
+                },
+                onClick = onOpen,
+            )
+            .semantics(mergeDescendants = true) {
+                if (selecting) {
+                    this.selected = selected
+                    onClick(label = if (selected) "Deselect" else "Select") { onOpen(); true }
+                } else {
+                    onClick(label = "Open") { onOpen(); true }
+                    onLongClick(label = "Select") { onLongPress(); true }
+                }
+            },
+    ) {
+        thumbnail?.let {
+            Image(
+                it,
+                contentDescription = "Scene from $date" + (badge?.let { b -> ", ${b.lowercase()} screen wallpaper" } ?: ""),
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+        badge?.let {
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.align(Alignment.TopStart).padding(10.dp),
+            ) {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.labelLargeEmphasized,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+            }
+        }
+    }
+    if (selecting) {
+        // Selection mark, top right: filled with a check when selected, an empty ring otherwise.
+        Box(
+            Modifier
+                .align(Alignment.TopEnd)
+                .padding(10.dp)
+                .size(28.dp)
+                .background(if (selected) MaterialTheme.colorScheme.primary else Color.Black.copy(alpha = 0.25f), CircleShape)
+                .border(2.dp, if (selected) MaterialTheme.colorScheme.primary else Color.White, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (selected) Icon(painterResource(R.drawable.ic_check), contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(18.dp))
+        }
+    }
+    }
+}
+
+/** The scene being generated: its photo dimmed, with progress (§6.2). */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun GeneratingTile(photo: File?, progress: Progress, onCancel: () -> Unit) {
+    val aspect = screenAspect()
+    val context = LocalContext.current
+    val image by produceState<ImageBitmap?>(null, photo) {
+        value = photo?.let { p -> withContext(Dispatchers.IO) { cropAtSize(p, null, aspect, 0f, 0f, TileImages.tileLong(context))?.asImageBitmap() } }
+    }
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .aspectRatio(aspect)
+            .clip(RoundedCornerShape(28.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+    ) {
+        image?.let { Image(it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
+        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)))
+        Column(
+            Modifier.align(Alignment.Center).padding(12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            LoadingIndicator(Modifier.size(56.dp), color = Color.White)
+            Text(
+                progress.label,
+                style = MaterialTheme.typography.labelLarge,
+                color = Color.White,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
+            val shown by animateFloatAsState(progress.fraction, MaterialTheme.motionScheme.defaultEffectsSpec(), label = "progress")
+            LinearWavyProgressIndicator(
+                progress = { shown },
+                color = Color.White,
+                trackColor = Color.White.copy(alpha = 0.3f),
+                modifier = Modifier.fillMaxWidth(0.8f),
+            )
+        }
+        TextButton(onClick = onCancel, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 4.dp)) {
+            Text("Cancel", color = Color.White)
+        }
+    }
+}
+
+/** Generation progress for the UI: a plain-language stage and the overall fraction. */
+data class Progress(val label: String, val fraction: Float)
+
+/**
+ * Folds one of the generator's status lines into the progress, which only moves forward.
+ * The generator reports two things at once: the patch runs and, in the background, the
+ * loading of later stages ("depth_decoder: loading"); taken as they come, the text jumped
+ * back and forth. Plain words only (no stage names in the UI, §3.4).
+ */
+fun Progress?.advance(text: String): Progress {
+    val next = progressOf(text) ?: return this ?: Progress("Getting ready", 0f)
+    return if (this == null || next.fraction >= fraction) next else this
+}
+
+private fun progressOf(text: String): Progress? {
+    fun fractionOf(prefix: String): Float? = Regex("""^$prefix (\d+)/(\d+)""").find(text)?.let {
+        val (a, b) = it.destructured
+        a.toFloat() / b.toFloat().coerceAtLeast(1f)
+    }
+    val depth = "Understanding depth"
+    val build = "Building the scene"
+    val finish = "Finishing touches"
+    fractionOf("patch_vit")?.let { return Progress(depth, 0.05f + 0.65f * it) }
+    fractionOf("depth_tail")?.let { return Progress(depth, 0.75f + 0.08f * it) }
+    val done = Regex("""^(\w+): [\d.,]+ s$""").find(text)?.groupValues?.get(1)
+    return when {
+        text.endsWith(": loading") -> null  // background loads say nothing about progress
+        done != null -> when (done) {
+            "preprocess", "patching" -> Progress("Getting ready", 0.04f)
+            "patch_vit", "wait_image_vit" -> Progress(depth, 0.70f)
+            "image_vit", "wait_decoders" -> Progress(depth, 0.72f)
+            "depth_decoder" -> Progress(depth, 0.75f)
+            "depth_tail" -> Progress(depth, 0.83f)
+            "gaussian_decoder" -> Progress(build, 0.87f)
+            "compose" -> Progress(build, 0.89f)
+            "pack" -> Progress(build, 0.90f)
+            else -> null
+        }
+        text.startsWith("Finding") -> Progress(finish, 0.91f)
+        text.startsWith("Choosing") -> Progress(finish, 0.94f)
+        text.startsWith("Fitting") -> Progress(finish, 0.97f)
+        text == "Starting" -> Progress("Getting ready", 0.01f)
+        else -> null
+    }
+}
+
+/** No scenes yet (§6.2): one clear action. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun EmptyLibrary(onPick: () -> Unit, modifier: Modifier = Modifier) {
+    val resolver = LocalContext.current.contentResolver
+    val reduceMotion = remember { Settings.Global.getFloat(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f }
+    val spin = rememberInfiniteTransition(label = "shapes")
+    val angle by spin.animateFloat(0f, 360f, infiniteRepeatable(tween(40_000, easing = LinearEasing), RepeatMode.Restart), label = "angle")
+    val a = if (reduceMotion) 0f else angle
+    Column(
+        modifier.fillMaxSize().padding(32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Box(Modifier.size(200.dp)) {
+            Box(
+                Modifier.size(120.dp).offset(0.dp, 10.dp).rotate(a)
+                    .clip(MaterialShapes.Cookie9Sided.toShape()).background(MaterialTheme.colorScheme.primaryContainer),
+            )
+            Box(
+                Modifier.size(100.dp).offset(90.dp, 0.dp).rotate(-a * 1.5f)
+                    .clip(MaterialShapes.Clover4Leaf.toShape()).background(MaterialTheme.colorScheme.tertiaryContainer),
+            )
+            Box(
+                Modifier.size(110.dp).offset(50.dp, 85.dp).rotate(a * 0.8f)
+                    .clip(MaterialShapes.Sunny.toShape()).background(MaterialTheme.colorScheme.secondaryContainer),
+            )
+        }
+        Spacer(Modifier.height(32.dp))
+        Text("Bring your photos to life", style = MaterialTheme.typography.headlineMediumEmphasized, textAlign = TextAlign.Center)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "Pick a photo and it becomes a 3D scene that moves as you tilt your phone. It takes about a minute, on this phone.",
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(24.dp))
+        Button(onClick = onPick, modifier = Modifier.height(56.dp)) {
+            Icon(painterResource(R.drawable.ic_add), contentDescription = null)
+            Spacer(Modifier.size(8.dp))
+            Text("Choose a photo", style = MaterialTheme.typography.titleMedium)
         }
     }
 }
@@ -711,438 +997,261 @@ private fun InstallCard(text: String, fraction: Float) {
     }
 }
 
-/**
- * What the Frame editor needs, in source (photo) pixels: the photo, the window the screen
- * shows of it (at the scene's overscan zoom), how far that window may move from the
- * centre on each axis without showing the photo's edge (frameSlack), and where it is.
- */
-data class FrameSpec(
-    val scene: File,
-    val sourceW: Float,
-    val sourceH: Float,
-    val windowW: Float,
-    val windowH: Float,
-    val slackX: Float,
-    val slackY: Float,
-    val offsetX: Float,
-    val offsetY: Float,
-)
-
-/**
- * Drag the screen's window over the photo; a mock lock-screen clock shows where the
- * clock will sit, so the subject can stay clear of it.
- */
+/** Settings (§6.5): plain, grouped, Android 16 style. */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun FrameDialog(spec: FrameSpec, onDismiss: () -> Unit, onApply: (Float, Float) -> Unit) {
-    val context = LocalContext.current
-    val photo by produceState<ImageBitmap?>(null, spec.scene) {
-        value = withContext(Dispatchers.IO) { loadThumbnail(context, spec.scene) }
-    }
-    var offset by remember { mutableStateOf(spec.offsetX to spec.offsetY) }
-    val canMove = spec.slackX > 0.5f || spec.slackY > 0.5f
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Frame") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    if (canMove) "Drag the frame to choose what the screen shows. The clock marks where the " +
-                        "lock-screen clock sits."
-                    else "This photo already fills the screen, with nothing to spare: there is no other framing.",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                photo?.let { image ->
-                    BoxWithConstraints(
-                        Modifier
-                            .fillMaxWidth()
-                            .aspectRatio(spec.sourceW / spec.sourceH)
-                            .clipToBounds(),
-                    ) {
-                        val scale = constraints.maxWidth / spec.sourceW  // view px per source px
-                        val density = LocalDensity.current
-                        val winW = spec.windowW * scale
-                        val winH = spec.windowH * scale
-                        val left = (spec.sourceW / 2 + offset.first - spec.windowW / 2) * scale
-                        val top = (spec.sourceH / 2 + offset.second - spec.windowH / 2) * scale
-                        Image(image, contentDescription = "Scene photo", modifier = Modifier.fillMaxSize())
-                        Canvas(
-                            Modifier
-                                .fillMaxSize()
-                                .semantics {
-                                    contentDescription = "Frame over the photo"
-                                    val stepX = spec.slackX / 5f
-                                    val stepY = spec.slackY / 5f
-                                    fun move(dx: Float, dy: Float): Boolean {
-                                        offset = (offset.first + dx).coerceIn(-spec.slackX, spec.slackX) to
-                                            (offset.second + dy).coerceIn(-spec.slackY, spec.slackY)
-                                        return true
-                                    }
-                                    customActions = buildList {
-                                        if (spec.slackX > 0f) {
-                                            add(CustomAccessibilityAction("Move frame left") { move(-stepX, 0f) })
-                                            add(CustomAccessibilityAction("Move frame right") { move(stepX, 0f) })
-                                        }
-                                        if (spec.slackY > 0f) {
-                                            add(CustomAccessibilityAction("Move frame up") { move(0f, -stepY) })
-                                            add(CustomAccessibilityAction("Move frame down") { move(0f, stepY) })
-                                        }
-                                    }
-                                }
-                                .pointerInput(spec) {
-                                    detectDragGestures { change, drag ->
-                                        change.consume()
-                                        offset = (offset.first + drag.x / scale).coerceIn(-spec.slackX, spec.slackX) to
-                                            (offset.second + drag.y / scale).coerceIn(-spec.slackY, spec.slackY)
-                                    }
-                                },
-                        ) {
-                            // Dim what the screen won't show.
-                            val dim = Color.Black.copy(alpha = 0.55f)
-                            drawRect(dim, size = androidx.compose.ui.geometry.Size(size.width, top.coerceAtLeast(0f)))
-                            drawRect(
-                                dim,
-                                topLeft = androidx.compose.ui.geometry.Offset(0f, top + winH),
-                                size = androidx.compose.ui.geometry.Size(size.width, (size.height - top - winH).coerceAtLeast(0f)),
-                            )
-                            drawRect(
-                                dim,
-                                topLeft = androidx.compose.ui.geometry.Offset(0f, top),
-                                size = androidx.compose.ui.geometry.Size(left.coerceAtLeast(0f), winH),
-                            )
-                            drawRect(
-                                dim,
-                                topLeft = androidx.compose.ui.geometry.Offset(left + winW, top),
-                                size = androidx.compose.ui.geometry.Size((size.width - left - winW).coerceAtLeast(0f), winH),
-                            )
-                            drawRect(
-                                Color.White,
-                                topLeft = androidx.compose.ui.geometry.Offset(left, top),
-                                size = androidx.compose.ui.geometry.Size(winW, winH),
-                                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx()),
-                            )
-                        }
-                        // The lock-screen clock, roughly where Pixel draws it: a large time
-                        // and the date below, in the upper fifth of the screen.
-                        with(density) {
-                            Column(
-                                Modifier
-                                    .offset(x = left.toDp(), y = (top + winH * 0.12f).toDp())
-                                    .size(width = winW.toDp(), height = (winH * 0.2f).toDp()),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                            ) {
-                                Text(
-                                    "12:30",
-                                    color = Color.White,
-                                    fontSize = (winH * 0.075f).toSp(),
-                                    lineHeight = (winH * 0.08f).toSp(),
-                                )
-                                Text("Thu, 6 Nov", color = Color.White, fontSize = (winH * 0.022f).toSp())
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = { onApply(offset.first, offset.second) }, enabled = canMove) { Text("Apply") } },
-        dismissButton = {
-            Row {
-                TextButton(onClick = { offset = 0f to 0f }, enabled = canMove) { Text("Centre") }
-                TextButton(onClick = onDismiss) { Text("Cancel") }
-            }
-        },
-    )
-}
-
-@Composable
-private fun FocusDialog(
-    scene: File,
-    onDismiss: () -> Unit,
-    onApply: (Pair<Float, Float>?) -> Unit,
-    onSubject: () -> Unit,
+private fun SettingsScreen(
+    options: Scenes.Options,
+    onOptions: (Scenes.Options) -> Unit,
+    missing: List<String>,
+    installing: Pair<String, Float>?,
+    busy: Boolean,
+    onInstall: (Uri) -> Unit,
+    onBack: () -> Unit,
 ) {
-    val context = LocalContext.current
-    val photo by produceState<ImageBitmap?>(null, scene) {
-        value = withContext(Dispatchers.IO) { loadThumbnail(context, scene) }
+    BackHandler(onBack = onBack)
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
+        uri?.let(onInstall)
     }
-    var point by remember { mutableStateOf<Pair<Float, Float>?>(null) }
-    val marker = MaterialTheme.colorScheme.primary
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Focus") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    "Tap what should stay still as you tilt the phone; nearer and farther things move around it.",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                FilledTonalButton(onClick = onSubject) { Text("Focus on the subject") }
-                photo?.let { image ->
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .aspectRatio(image.width.toFloat() / image.height)
-                            .pointerInput(Unit) {
-                                detectTapGestures { tap ->
-                                    point = (tap.x / size.width).coerceIn(0f, 1f) to (tap.y / size.height).coerceIn(0f, 1f)
-                                }
-                            },
-                    ) {
-                        Image(image, contentDescription = "Scene photo", modifier = Modifier.fillMaxSize())
-                        point?.let { (u, v) ->
-                            Canvas(Modifier.fillMaxSize()) {
-                                val c = androidx.compose.ui.geometry.Offset(u * size.width, v * size.height)
-                                drawCircle(Color.White, radius = 14.dp.toPx(), center = c)
-                                drawCircle(marker, radius = 10.dp.toPx(), center = c)
-                            }
-                        }
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Settings") },
+                navigationIcon = {
+                    IconButton(onClick = onBack) { Icon(painterResource(R.drawable.ic_arrow_back), contentDescription = "Back") }
+                },
+            )
+        },
+    ) { padding ->
+        Column(
+            Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            GroupTitle("Wallpaper")
+            Group(
+                {
+                    OptionRow("Save battery while moving", "Draw moving frames at lower resolution. The still image stays sharp.", options.batterySaver) {
+                        onOptions(options.copy(batterySaver = it))
                     }
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = { onApply(point) }, enabled = point != null) { Text("Apply") } },
-        dismissButton = {
-            Row {
-                TextButton(onClick = { onApply(null) }) { Text("Reset") }
-                TextButton(onClick = onDismiss) { Text("Cancel") }
-            }
-        },
-    )
-}
-
-@Composable
-private fun DepthDialog(initial: Float, autoDepth: () -> Float?, onDismiss: () -> Unit, onApply: (Float) -> Unit) {
-    var value by remember { mutableStateOf(initial) }
-    // Measured once per focus and framing (about 3 s), then remembered with the scene.
-    val auto by produceState<Float?>(null) {
-        this.value = withContext(Dispatchers.Default) { runCatching { autoDepth() }.getOrNull() }
-    }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Depth") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("How far the view moves as you tilt the phone.", style = MaterialTheme.typography.bodyMedium)
-                Slider(
-                    value = value,
-                    onValueChange = { value = it },
-                    valueRange = Scenes.INTENSITY_RANGE,
-                    steps = 14,
-                )
-                Text(
-                    when {
-                        // Bands around the default (0.3; the slider moves in 0.05 steps).
-                        value < 0.275f -> "Subtle"
-                        value < 0.425f -> "Default"
-                        value < 0.725f -> "Strong"
-                        else -> "Maximum"
-                    } + " (${(value * 100).toInt()}% of the model's range)",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                Text(
-                    "More depth crops the photo a little more, so its edges stay hidden.",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) {
-                    val a = auto
-                    Text(
-                        if (a == null) "Finding the best depth for this photo..." else "Best for this photo: ${(a * 100).toInt()}%",
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (a != null && kotlin.math.abs(a - value) > 0.01f) {
-                        TextButton(onClick = { value = a }) { Text("Use it") }
+                },
+                {
+                    OptionRow("Ignore small hand movements", "The scene only moves once you tilt the phone a little more.", options.steadyHands) {
+                        onOptions(options.copy(steadyHands = it))
                     }
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = { onApply(value) }) { Text("Apply") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
-}
-
-@Composable
-private fun OptionsCard(options: Scenes.Options, onChange: (Scenes.Options) -> Unit) {
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Wallpaper", style = MaterialTheme.typography.titleMedium)
-            OptionRow(
-                "Save battery while moving",
-                "Draw moving frames at lower resolution; the still image stays sharp.",
-                options.batterySaver,
-            ) { onChange(options.copy(batterySaver = it)) }
-            OptionRow(
-                "Ignore small hand movements",
-                "The scene only moves once you tilt the phone a little more.",
-                options.steadyHands,
-            ) { onChange(options.copy(steadyHands = it)) }
-            OptionRow(
-                "Reverse left-right motion",
-                "Flip which way the scene moves when you tilt the phone sideways.",
-                options.reverseX,
-            ) { onChange(options.copy(reverseX = it)) }
+                },
+                {
+                    OptionRow("Reverse left-right motion", "Flip which way the scene moves when you tilt the phone sideways.", options.reverseX) {
+                        onOptions(options.copy(reverseX = it))
+                    }
+                },
+            )
             Text(
                 "Changes apply the next time the wallpaper is shown.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp),
             )
+            GroupTitle("Model")
+            Group(
+                {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Apple SHARP", style = MaterialTheme.typography.bodyLarge)
+                        when {
+                            installing != null -> {
+                                LinearWavyProgressIndicator(progress = { installing.second }, modifier = Modifier.fillMaxWidth())
+                                Text(installing.first, style = MaterialTheme.typography.bodySmall)
+                            }
+                            missing.isNotEmpty() -> Text("Not installed", style = MaterialTheme.typography.bodySmall)
+                            else -> Text("Installed. Runs on this phone's GPU.", style = MaterialTheme.typography.bodySmall)
+                        }
+                        FilledTonalButton(onClick = { folderPicker.launch(null) }, enabled = installing == null && !busy) {
+                            Text(if (missing.isEmpty()) "Reinstall model" else "Install model")
+                        }
+                    }
+                },
+            )
+            GroupTitle("About")
+            Group(
+                {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Spatial Wallpaper, research preview", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            "Scenes are generated on this phone; nothing is uploaded.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                },
+                {
+                    Text(
+                        "Model: Apple SHARP, under the Apple Machine Learning Research Model License (research use only).",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                },
+                {
+                    Text(
+                        "Font: Google Sans Flex, under the SIL Open Font License 1.1.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                },
+            )
+            Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+@Composable
+private fun GroupTitle(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.titleSmall,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp),
+    )
+}
+
+/** Items in one container: large outer corners, small inner ones, 2 dp gaps (Android 16 Settings). */
+@Composable
+private fun Group(vararg items: @Composable () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        items.forEachIndexed { i, item ->
+            val top = if (i == 0) 24.dp else 4.dp
+            val bottom = if (i == items.lastIndex) 24.dp else 4.dp
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                shape = RoundedCornerShape(topStart = top, topEnd = top, bottomStart = bottom, bottomEnd = bottom),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Box(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) { item() }
+            }
         }
     }
 }
 
 @Composable
 private fun OptionRow(title: String, body: String, checked: Boolean, onChecked: (Boolean) -> Unit) {
-    // The whole row is one switch (TalkBack reads title, explanation and state together,
-    // and the touch target is the row).
+    val haptics = LocalHapticFeedback.current
+    // The whole row is one switch (TalkBack reads title, explanation and state together).
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .fillMaxWidth()
-            .toggleable(value = checked, role = Role.Switch, onValueChange = onChecked),
+            .toggleable(value = checked, role = Role.Switch, onValueChange = {
+                haptics.performHapticFeedback(if (it) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff)
+                onChecked(it)
+            }),
     ) {
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyLarge)
             Text(body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Switch(checked = checked, onCheckedChange = null)
+        Spacer(Modifier.size(12.dp))
+        Switch(
+            checked = checked,
+            onCheckedChange = null,
+            thumbContent = if (checked) {
+                { Icon(painterResource(R.drawable.ic_check), contentDescription = null, modifier = Modifier.size(16.dp)) }
+            } else null,
+        )
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-private fun ProgressCard(title: String, text: String, onCancel: (() -> Unit)? = null) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
-    ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                LoadingIndicator(Modifier.size(40.dp))
-                Text(title, style = MaterialTheme.typography.titleMedium)
-            }
-            Text(
-                text,
-                style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-            )
-            Text(
-                "You can leave the app; progress continues in the notification.",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            if (onCancel != null) TextButton(onClick = onCancel) { Text("Cancel") }
-        }
+/**
+ * Scene images: library tiles, and the editor's full-resolution photo. Keyed by file and
+ * modification time: a refit changes both.
+ */
+object TileImages {
+    // Tiles at screen resolution are about 2.5 MB each: cache by size, not count.
+    private val cache = object : android.util.LruCache<String, ImageBitmap>(64 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
+    }
+    private fun key(scene: File) = "${scene.path}@${scene.lastModified()}"
+
+    fun cached(scene: File): ImageBitmap? = cache.get(key(scene))
+
+    /** Frees every cached image (the app went to the background). */
+    fun clear() {
+        cache.evictAll()
+        full.evictAll()
+    }
+
+    // Full-resolution versions for the editor's back gesture (screen sized, about 10 MB each).
+    private val full = android.util.LruCache<String, ImageBitmap>(2)
+
+    fun cachedFull(scene: File): ImageBitmap? = full.get(key(scene))
+
+    /**
+     * Loads (blocking) and caches the editor's photo: the tile's crop at screen resolution
+     * (`screenLong` px on its long side), as a hardware bitmap so its first draw doesn't stall.
+     */
+    fun loadFull(context: Context, scene: File, aspect: Float, screenLong: Int): ImageBitmap? {
+        cachedFull(scene)?.let { return it }
+        val photo = Scenes.photoOf(context, scene) ?: return null
+        val settings = Scenes.settings(context, scene)
+        val image = cropAtSize(photo, scene, aspect, settings.frameX, settings.frameY, screenLong)?.asImageBitmap() ?: return null
+        full.put(key(scene), image)
+        return image
+    }
+
+    /**
+     * Loads (blocking) and caches the tile image at the size a tile shows it: half the
+     * screen's height on its long side (two columns of screen-shaped tiles), so it is never
+     * enlarged. It was decoded at 640 px, a portrait crop of a landscape photo about
+     * 207 x 466 px stretched over a 490 x 1100 px tile: visibly pixelated.
+     */
+    fun load(context: Context, scene: File, aspect: Float): ImageBitmap? {
+        cached(scene)?.let { return it }
+        val photo = Scenes.photoOf(context, scene) ?: return null
+        val settings = Scenes.settings(context, scene)
+        val image = cropAtSize(photo, scene, aspect, settings.frameX, settings.frameY, tileLong(context))?.asImageBitmap()
+            ?: return null
+        cache.put(key(scene), image)
+        android.util.Log.d("SpatialApp", "tile ${scene.name}: ${image.width}x${image.height}")
+        return image
+    }
+
+    /** A tile's long side in px: half the screen's long side (two columns), plus margin. */
+    fun tileLong(context: Context): Int {
+        val b = context.getSystemService(android.view.WindowManager::class.java).maximumWindowMetrics.bounds
+        return (maxOf(b.width(), b.height()) * 0.55f).toInt()
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-private fun SceneCard(
-    scene: File,
-    isHome: Boolean,
-    isLock: Boolean,
-    busy: Boolean,
-    intensity: Float?,  // null: no unpruned copy, so the depth can't change
-    onSet: () -> Unit,
-    onDepth: () -> Unit,
-    onFocus: () -> Unit,
-    onPreview: () -> Unit,
-    onFrame: () -> Unit,
-    onDelete: () -> Unit,
-) {
-    val context = LocalContext.current
-    val thumbnail by produceState<ImageBitmap?>(null, scene) {
-        value = withContext(Dispatchers.IO) { loadThumbnail(context, scene) }
-    }
-    val date = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(scene.lastModified()))
-    val role = when {
-        isHome && isLock -> ", home and lock screen wallpaper"
-        isHome -> ", home screen wallpaper"
-        isLock -> ", lock screen wallpaper"
-        else -> ""
-    }
-    Card(
-        onClick = onPreview,
-        modifier = Modifier
-            .fillMaxWidth()
-            .semantics { onClick(label = "Preview") { onPreview(); true } },
-    ) {
-        Box(Modifier.fillMaxWidth().aspectRatio(0.75f)) {
-            thumbnail?.let {
-                Image(
-                    it,
-                    contentDescription = "Scene from $date$role",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
-            if (isHome || isLock) {
-                Surface(
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    shape = MaterialTheme.shapes.small,
-                    modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
-                ) {
-                    Text(
-                        when {
-                            isHome && isLock -> "Home + lock"
-                            isHome -> "Home"
-                            else -> "Lock"
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    )
-                }
-            }
+/**
+ * `photo` cropped to `aspect` (width / height) around the framing offset (frameX, frameY,
+ * in the scene's source px; `scene` null = centred), exactly `longPx` on its long side
+ * (or less if the photo is smaller). Decoded at the coarsest sampling that keeps the
+ * crop at least that large, then scaled down with filtering; a hardware bitmap. Blocking.
+ */
+fun cropAtSize(photo: File, scene: File?, aspect: Float, frameX: Float, frameY: Float, longPx: Int): Bitmap? {
+    val bitmap = runCatching {
+        android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(photo)) { decoder, info, _ ->
+            val w = info.size.width.toFloat()
+            val h = info.size.height.toFloat()
+            val cropLong = maxOf(minOf(w, h * aspect), minOf(h, w / aspect))
+            decoder.setTargetSampleSize(maxOf(1, (cropLong / longPx).toInt()))
+            decoder.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
         }
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-            Text(
-                date,
-                style = MaterialTheme.typography.bodySmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            // "Set" plus a menu for the rest. (Material 3 1.5.0-beta02's ButtonGroup crashed
-            // measuring its overflow in these half-width cards: maxWidth < minWidth.)
-            var menu by remember { mutableStateOf(false) }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                FilledTonalButton(onClick = onSet, enabled = !busy, modifier = Modifier.weight(1f)) { Text("Set") }
-                Box {
-                    IconButton(onClick = { menu = true }, enabled = !busy) {
-                        Icon(painterResource(R.drawable.ic_more_vert), contentDescription = "More")
-                    }
-                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                        DropdownMenuItem(
-                            text = { Text("Depth") },
-                            onClick = { menu = false; onDepth() },
-                            enabled = intensity != null,
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Frame") },
-                            onClick = { menu = false; onFrame() },
-                            enabled = intensity != null,
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Focus") },
-                            onClick = { menu = false; onFocus() },
-                            enabled = intensity != null,
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Delete") },
-                            onClick = { menu = false; onDelete() },
-                            enabled = !isHome && !isLock,
-                        )
-                    }
-                }
-            }
-        }
+    }.getOrNull() ?: return null
+    // The 3D view is SDR: show the photo's SDR image too, without an Ultra HDR gain map.
+    if (bitmap.hasGainmap()) bitmap.gainmap = null
+    // Framing offsets are in the scene's (full photo) pixels.
+    val sourceW = scene?.let { runCatching { readSceneGeometry(it).width.toFloat() }.getOrNull() } ?: bitmap.width.toFloat()
+    val k = bitmap.width / sourceW
+    var cropped = crop(bitmap, aspect, frameX * k, frameY * k)
+    val long = maxOf(cropped.width, cropped.height)
+    if (long > longPx) {
+        val s = longPx.toFloat() / long
+        cropped = Bitmap.createScaledBitmap(cropped, (cropped.width * s).roundToInt().coerceAtLeast(1), (cropped.height * s).roundToInt().coerceAtLeast(1), true)
     }
+    return cropped.copy(Bitmap.Config.HARDWARE, false) ?: cropped
 }
 
-/** The scene's photo, about 512 px, upright (ImageDecoder applies EXIF orientation). */
-private fun loadThumbnail(context: Context, scene: File): ImageBitmap? {
-    val photo = Scenes.photoOf(context, scene) ?: return null
-    return runCatching {
-        ImageDecoder.decodeBitmap(ImageDecoder.createSource(photo)) { decoder, info, _ ->
-            val longest = maxOf(info.size.width, info.size.height)
-            decoder.setTargetSampleSize(maxOf(1, longest / 512))
-        }.asImageBitmap()
-    }.getOrNull()
+/** The largest `aspect` (width / height) window of `photo`, centred and shifted by (dx, dy) px. */
+private fun crop(photo: Bitmap, aspect: Float, dx: Float, dy: Float): Bitmap {
+    val w = minOf(photo.width.toFloat(), photo.height * aspect)
+    val h = minOf(photo.height.toFloat(), photo.width / aspect)
+    val x = (photo.width / 2f + dx - w / 2f).coerceIn(0f, photo.width - w)
+    val y = (photo.height / 2f + dy - h / 2f).coerceIn(0f, photo.height - h)
+    return Bitmap.createBitmap(photo, x.roundToInt(), y.roundToInt(), w.roundToInt().coerceAtMost(photo.width), h.roundToInt().coerceAtMost(photo.height))
 }

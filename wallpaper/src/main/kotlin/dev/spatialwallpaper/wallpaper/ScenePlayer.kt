@@ -21,7 +21,7 @@ import kotlin.math.hypot
  *
  * Owns the scene's framing (overscan, render scale, pixels per metre of eye motion), the
  * [TiltCamera] and sensors, and the render loop: motion frames at most 30 per second, one
- * full-resolution frame when the eye settles, nothing while still (PLAN.md §5.2).
+ * full-resolution frame when the eye settles, nothing while still (PLAN.md Â§5.2).
  * Call from the main thread.
  */
 class ScenePlayer(private val context: Context, private val tag: String) : SensorEventListener {
@@ -48,11 +48,18 @@ class ScenePlayer(private val context: Context, private val tag: String) : Senso
     private var frameY = 0f
     @Volatile private var drawFrameX = 0f  // ... clamped to this screen's slack
     @Volatile private var drawFrameY = 0f
+    @Volatile private var drawFocus = 0f  // look-at depth (m) for the renderer
+    @Volatile private var highlightDepth = 1f  // a band of light (the editor's effects)
+    @Volatile private var highlightStrength = 0f
+    @Volatile private var highlightColor = floatArrayOf(1f, 0.95f, 0.85f)  // linear RGB
+    @Volatile private var displayP3 = false  // the scene's photo is P3 (Scenes.isDisplayP3)
+    // The app's editor: settings applied live (no refit) to the unpruned scene it plays.
+    @Volatile private var editing: Scenes.Settings? = null
     // Render scale while the eye moves; the frame where it settles renders at 1.0.
     // Full resolution in motion too unless the battery saver is on: at the detail-based
     // scale (0.41 on a 12 MP photo) the user saw distracting artefacts while tilting.
     @Volatile private var motionScale = MOTION_SCALE
-    private var detailScale = MOTION_SCALE  // renderScaleFor: the battery saver's motion scale
+    @Volatile private var detailScale = MOTION_SCALE  // renderScaleFor: the battery saver's motion scale
 
     /** Called after the framing changes (scene or surface), e.g. for wallpaper colours. */
     var onFraming: ((scene: SceneGeometry, file: File, width: Int, height: Int) -> Unit)? = null
@@ -69,6 +76,17 @@ class ScenePlayer(private val context: Context, private val tag: String) : Senso
     private var lastFrameNs = 0L
     private val gpuMs = ArrayList<Double>()
     private var yieldLogged = false
+
+    /** Called on the main thread once a frame has been drawn on a new surface. */
+    var onFirstFrame: (() -> Unit)? = null
+    @Volatile private var awaitingFirst = false
+
+    private fun drawn() {
+        if (awaitingFirst) {
+            awaitingFirst = false
+            main.post { onFirstFrame?.invoke() }
+        }
+    }
 
     private fun yielding() = exclusive.let { it != null && it !== this }
 
@@ -95,12 +113,20 @@ class ScenePlayer(private val context: Context, private val tag: String) : Senso
                 FrameAction.MOTION -> {
                     // Motion frames at most 30 per second, whatever the display rate.
                     if (frameTimeNanos - lastDrawNs >= MIN_MOTION_FRAME_NS) {
-                        renderer.setRenderScale(motionScale)
+                        // The editor plays the unpruned scene (about 4x the fitted one's cost at
+                        // full resolution): its motion frames use the detail-based scale.
+                        renderer.setRenderScale(if (editing != null) detailScale else motionScale)
                         renderer.setFrameOffset(drawFrameX, drawFrameY)
+                        renderer.setFocus(drawFocus)
+                        renderer.setHighlight(highlightDepth, highlightStrength)
+                        highlightColor.let { renderer.setHighlightColor(it[0], it[1], it[2]) }
+                        renderer.setDisplayP3(displayP3)
                         renderer.draw(camera.eyeX, camera.eyeY, camera.eyeZ, zoom)
+                        if (!presented(renderer)) return@onFrame true
                         camera.markDrawn(sharp = false)
                         lastDrawNs = frameTimeNanos
                         motionFrames++
+                        drawn()
                         logGpu(renderer.lastGpuMs)
                     }
                     true
@@ -109,9 +135,15 @@ class ScenePlayer(private val context: Context, private val tag: String) : Senso
                 FrameAction.FINAL -> {
                     renderer.setRenderScale(1f)
                     renderer.setFrameOffset(drawFrameX, drawFrameY)
+                    renderer.setFocus(drawFocus)
+                    renderer.setHighlight(highlightDepth, highlightStrength)
+                    highlightColor.let { renderer.setHighlightColor(it[0], it[1], it[2]) }
+                    renderer.setDisplayP3(displayP3)
                     renderer.draw(camera.eyeX, camera.eyeY, camera.eyeZ, zoom)
+                    if (!presented(renderer)) return@onFrame true  // try again next vsync
                     camera.markDrawn(sharp = true)
                     finalFrames++
+                    drawn()
                     lastFrameNs = 0L
                     false  // settled: render on demand
                 }
@@ -122,7 +154,27 @@ class ScenePlayer(private val context: Context, private val tag: String) : Senso
             }
         },
         onError = { Log.e(tag, "render failed", it) },
+        onEvent = { event(it) },
     )
+
+    /** Records a lifecycle or recovery event: logcat and the persistent [EventLog]. */
+    fun event(text: String) {
+        Log.w(tag, text)
+        EventLog.add(context, "$tag ${System.identityHashCode(this).toString(16)}: $text")
+    }
+
+    private var failedFrames = 0
+
+    /** True if the frame just drawn reached the screen; failures are counted and logged. */
+    private fun presented(renderer: dev.spatialwallpaper.render.SplatRenderer): Boolean {
+        if (renderer.lastStatus == 0) {
+            if (failedFrames > 0) event("drawing again after $failedFrames failed frames")
+            failedFrames = 0
+            return true
+        }
+        if (failedFrames++ == 0) event("frame not presented (status ${renderer.lastStatus}, VkResult ${renderer.lastVkResult})")
+        return false
+    }
 
     /** True if `file` is not the chosen scene, or was rewritten since (a refit). */
     fun isStale(file: File) = file != baseFile || file.lastModified() != baseStamp
@@ -141,16 +193,20 @@ class ScenePlayer(private val context: Context, private val tag: String) : Senso
         sceneFile = file
         geometry = null
         edges = null
-        val settings = Scenes.settings(context, file)
+        displayP3 = runCatching { Scenes.isDisplayP3(context, file) }.getOrDefault(false)
+        val settings = editing ?: Scenes.settings(context, file)
         camera.intensity = settings.intensity
         frameX = settings.frameX
         frameY = settings.frameY
         runCatching {
-            val scene = readSceneGeometry(file)
+            val raw = readSceneGeometry(file)
             // A cropped scene has lost its border splats: use the depths stored before.
-            edges = scene.storedEdges ?: edgeDepths(file, scene)
+            edges = raw.storedEdges ?: edgeDepths(file, raw)
+            // A fitted scene stores its focus; the editor's unpruned one takes the setting.
+            val scene = if (editing != null) settings.focus?.let { raw.copy(focus = it) } ?: raw else raw
             geometry = scene
-            Log.i(tag, "scene ${file.name}: edges $edges")
+            drawFocus = scene.focus
+            Log.i(tag, "scene ${file.name}: edges $edges${if (displayP3) ", Display P3 colours" else ""}")
         }.onFailure { Log.e(tag, "no scene", it) }
         if (surface != null && surface.isValid) render.setScene(file.path, surface) else render.setScenePath(file.path)
         if (surfaceWidth > 0) updateFraming(surfaceWidth, surfaceHeight)
@@ -158,7 +214,14 @@ class ScenePlayer(private val context: Context, private val tag: String) : Senso
         render.requestFrames()
     }
 
+    /** Calls [onFirstFrame] after the next frame drawn (e.g. on returning to the screen). */
+    fun expectFirstFrame() {
+        awaitingFirst = true
+        redraw()
+    }
+
     fun surfaceCreated(surface: Surface) {
+        awaitingFirst = true
         lastSurface = surface
         render.surfaceCreated(surface)
         camera.invalidate()
@@ -182,6 +245,7 @@ class ScenePlayer(private val context: Context, private val tag: String) : Senso
      * the background (about 6 s) and switch to it; meanwhile the existing fit is shown.
      */
     private fun checkShape(width: Int, height: Int) {
+        if (editing != null) return  // the editor plays the unpruned scene, fitted for no screen
         val base = baseFile ?: return
         val settings = Scenes.settings(context, base)
         val sameShape = settings.fitW <= 0 ||
@@ -210,6 +274,88 @@ class ScenePlayer(private val context: Context, private val tag: String) : Senso
         }, "variant-fit").start()
     }
 
+    /**
+     * The app's editor: plays `full` (the unpruned scene) with `settings` applied live, so
+     * Depth, focus and framing show at once; the fitted scene is remade when editing ends.
+     */
+    fun startEditing(full: File, settings: Scenes.Settings, surface: Surface?) {
+        editing = settings
+        setScene(full, surface)
+    }
+
+    /** New editor settings (Depth, focus, framing): shown without a refit. */
+    fun edit(settings: Scenes.Settings) {
+        val raw = sceneFile?.let { runCatching { readSceneGeometry(it) }.getOrNull() } ?: return
+        editing = settings
+        camera.intensity = settings.intensity
+        frameX = settings.frameX
+        frameY = settings.frameY
+        val scene = settings.focus?.let { raw.copy(focus = it) } ?: raw
+        geometry = scene
+        drawFocus = scene.focus
+        if (surfaceWidth > 0) updateFraming(surfaceWidth, surfaceHeight)
+        camera.invalidate()
+        render.requestFrames()
+    }
+
+    /** Adds a tilt by hand (-1..1), e.g. a drag on the editor's preview. */
+    fun setManualTilt(x: Float, y: Float) {
+        if (camera.setManual(x, y)) render.requestFrames()
+    }
+
+    /**
+     * Where screen point (x, y) of this surface shows the photo, as (u, v) in 0..1, at the
+     * rest pose; null if it is off the photo or nothing is shown yet.
+     */
+    fun photoPoint(x: Float, y: Float): Pair<Float, Float>? {
+        val scene = geometry ?: return null
+        if (surfaceWidth <= 0) return null
+        val scale = sourceScale()
+        val u = (scene.width / 2f + drawFrameX + (x - surfaceWidth / 2f) / scale) / scene.width
+        val v = (scene.height / 2f + drawFrameY + (y - surfaceHeight / 2f) / scale) / scene.height
+        return if (u in 0f..1f && v in 0f..1f) u to v else null
+    }
+
+    /** The overscan zoom on the cover fit (1 = the photo just covers the screen). */
+    val overscan: Float get() = zoom
+
+    /** Screen px per photo px at the rest pose (cover fit times overscan). */
+    fun sourceScale(): Float {
+        val scene = geometry ?: return 1f
+        return maxOf(surfaceWidth / scene.width.toFloat(), surfaceHeight / scene.height.toFloat()) * zoom
+    }
+
+    /** How far the framing may move from the photo's centre (photo px) at the current Depth. */
+    fun frameSlackNow(): Pair<Float, Float> {
+        val scene = geometry ?: return 0f to 0f
+        val sceneEdges = edges ?: return 0f to 0f
+        if (surfaceWidth <= 0) return 0f to 0f
+        return frameSlack(
+            scene, sceneEdges, surfaceWidth, surfaceHeight,
+            camera.maxEyeXFraction * scene.maxLateral, camera.maxEyeYFraction * scene.maxLateral,
+            camera.maxDollyFraction * scene.maxMedial,
+        )
+    }
+
+    /** The look-at depth (m) being drawn. */
+    val focusDepth: Float get() = drawFocus
+
+    /** Lights a band of the scene at `depth` (m), `strength` 0 to 1; redraws. For animations. */
+    /** The highlight's colour (sRGB, as a UI colour; converted to linear here). */
+    fun setHighlightColor(srgb: Int) {
+        fun lin(c: Int): Float {
+            val v = c / 255f
+            return if (v <= 0.04045f) v / 12.92f else Math.pow(((v + 0.055f) / 1.055f).toDouble(), 2.4).toFloat()
+        }
+        highlightColor = floatArrayOf(lin((srgb shr 16) and 0xFF), lin((srgb shr 8) and 0xFF), lin(srgb and 0xFF))
+    }
+
+    fun setHighlight(depth: Float, strength: Float) {
+        highlightDepth = depth
+        highlightStrength = strength
+        redraw()
+    }
+
     fun redraw() {
         camera.invalidate()
         render.requestFrames()
@@ -225,10 +371,13 @@ class ScenePlayer(private val context: Context, private val tag: String) : Senso
             if (motionEnabled) sensors.registerListener(this, rotation, SensorManager.SENSOR_DELAY_GAME)
             visibleSinceMs = SystemClock.elapsedRealtime()
             gpuMs.clear()  // per visible session, so a report never spans hidden time
+            render.setActive(true)
+            camera.invalidate()  // the renderer may have been freed: draw one frame at least
             render.requestFrames()
         } else {
             sensors.unregisterListener(this)
             render.stopFrames()
+            render.setActive(false)
             logDuty()
         }
     }

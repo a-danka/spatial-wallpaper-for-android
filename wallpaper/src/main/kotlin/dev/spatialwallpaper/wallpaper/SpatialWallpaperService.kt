@@ -16,6 +16,7 @@ import android.view.SurfaceHolder
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.atan2
+import kotlin.math.ceil
 import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.sqrt
@@ -64,6 +65,7 @@ class SpatialWallpaperService : WallpaperService() {
                 addAction(Intent.ACTION_SCREEN_OFF)
                 addAction(Intent.ACTION_USER_PRESENT)
             })
+            event("created (flags $wallpaperFlags${if (isPreview) ", preview" else ""})")
             player.setScene(chosenScene(), null)
         }
 
@@ -73,7 +75,10 @@ class SpatialWallpaperService : WallpaperService() {
             if (player.isStale(chosen)) player.setScene(chosen, surfaceHolder.surface)
         }
 
-        override fun onSurfaceCreated(holder: SurfaceHolder) = player.surfaceCreated(holder.surface)
+        override fun onSurfaceCreated(holder: SurfaceHolder) {
+            event("surface created")
+            player.surfaceCreated(holder.surface)
+        }
 
         override fun onSurfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) =
             player.surfaceChanged(holder.surface, width, height)
@@ -94,10 +99,13 @@ class SpatialWallpaperService : WallpaperService() {
         }
 
         private fun updateShown(reason: String) {
-            val lockScreenUp = keyguard.isKeyguardLocked && power.isInteractive
-            val show = systemVisible && (isPreview || !isLockOnly() || lockScreenUp)
+            val locked = keyguard.isKeyguardLocked
+            val interactive = power.isInteractive
+            val show = systemVisible && (isPreview || !isLockOnly() || (locked && interactive))
+            if (reason == "SCREEN_ON" || reason == "visibility") scheduleRechecks()
             if (show == shown) return
-            if (systemVisible && !show) Log.i(TAG, "engine ${id()}: not rendering, the lock screen isn't up ($reason)")
+            event("${if (show) "rendering" else "not rendering"} ($reason: visible $systemVisible, " +
+                "keyguard ${if (locked) "locked" else "unlocked"}, ${if (interactive) "interactive" else "not interactive"})")
             shown = show
             if (show) followChosenScene()
             player.setVisible(show)
@@ -105,8 +113,24 @@ class SpatialWallpaperService : WallpaperService() {
 
         private fun id() = System.identityHashCode(this).toString(16)
 
+        /** Logs an engine event, also to the persistent [EventLog] (not for previews). */
+        private fun event(text: String) {
+            Log.i(TAG, "engine ${id()}: $text")
+            if (!isPreview) EventLog.add(this@SpatialWallpaperService, "engine ${id()}: $text")
+        }
+
+        // The keyguard's state can lag a screen or visibility event: check again shortly.
+        private val main = android.os.Handler(android.os.Looper.getMainLooper())
+        private val recheck = Runnable { updateShown("recheck") }
+
+        private fun scheduleRechecks() {
+            main.removeCallbacks(recheck)
+            main.postDelayed(recheck, 400)
+            main.postDelayed({ updateShown("recheck") }, 1500)
+        }
+
         override fun onVisibilityChanged(visible: Boolean) {
-            Log.i(TAG, "engine ${id()}: visible $visible (flags $wallpaperFlags${if (isPreview) ", preview" else ""})")
+            event("visible $visible (flags $wallpaperFlags${if (isPreview) ", preview" else ""})")
             systemVisible = visible
             updateShown("visibility")
         }
@@ -139,9 +163,14 @@ class SpatialWallpaperService : WallpaperService() {
             updateShown("flags")  // home + lock now, or lock only
         }
 
-        override fun onSurfaceDestroyed(holder: SurfaceHolder) = player.surfaceDestroyed()
+        override fun onSurfaceDestroyed(holder: SurfaceHolder) {
+            event("surface destroyed")
+            player.surfaceDestroyed()
+        }
 
         override fun onDestroy() {
+            event("destroyed")
+            main.removeCallbacksAndMessages(null)
             runCatching { unregisterReceiver(lockEvents) }
             player.quit()
             super.onDestroy()
@@ -344,8 +373,19 @@ class TiltCamera(
         for (i in 0 until 4) q[i] /= n
     }
 
-    private fun targetX() = (tiltX * intensity + page * pageAmount) * maxLateral
-    private fun targetY() = tiltY * intensity * maxLateral
+    // Tilt added by hand (the editor's drag-to-tilt and its reveal sweep), in tilt units.
+    private var manualX = 0f
+    private var manualY = 0f
+
+    /** Adds a tilt by hand (-1..1 per axis, like the phone's); returns true if frames are needed. */
+    fun setManual(x: Float, y: Float): Boolean {
+        manualX = x
+        manualY = y
+        return targetMoved()
+    }
+
+    private fun targetX() = ((tiltX + manualX).coerceIn(-1f, 1f) * intensity + page * pageAmount) * maxLateral
+    private fun targetY() = (tiltY + manualY).coerceIn(-1f, 1f) * intensity * maxLateral
     // The launcher already animates its zoom, so the dolly follows it directly.
     private fun targetZ() = -zoomOut * dollyAmount * maxMedial
 
@@ -361,11 +401,17 @@ class TiltCamera(
         val tx = targetX()
         val ty = targetY()
         eyeZ = targetZ()
-        // Critically damped spring (semi-implicit Euler).
-        velX += (stiffness * stiffness * (tx - eyeX) - 2f * stiffness * velX) * dt
-        velY += (stiffness * stiffness * (ty - eyeY) - 2f * stiffness * velY) * dt
-        eyeX += velX * dt
-        eyeY += velY * dt
+        // Critically damped spring (semi-implicit Euler), in substeps of at most 1/240 s:
+        // one step per frame diverges once stiffness * dt nears 1 (a slow frame, 80+ ms at
+        // stiffness 12), and the eye swung metres back and forth after a slow wake.
+        val steps = ceil(dt / MAX_STEP_S).toInt().coerceAtLeast(1)
+        val h = dt / steps
+        repeat(steps) {
+            velX += (stiffness * stiffness * (tx - eyeX) - 2f * stiffness * velX) * h
+            velY += (stiffness * stiffness * (ty - eyeY) - 2f * stiffness * velY) * h
+            eyeX += velX * h
+            eyeY += velY * h
+        }
         val remaining = px(tx, ty, eyeZ, eyeX, eyeY, eyeZ)
         val speed = hypot(velX, velY) * pxPerMetre  // px/s
         if (remaining < SETTLE_PX && speed < SETTLE_SPEED) {
@@ -396,5 +442,7 @@ class TiltCamera(
         /** Remaining motion (px) and speed (px/s) below which the camera settles. */
         const val SETTLE_PX = 0.25f
         const val SETTLE_SPEED = 3f
+        /** Longest integration step of the eye's spring (s). */
+        const val MAX_STEP_S = 1f / 240f
     }
 }

@@ -43,8 +43,9 @@ JNIEXPORT jstring JNICALL Java_dev_spatialwallpaper_render_SplatRenderer_nativeR
 JNIEXPORT void JNICALL Java_dev_spatialwallpaper_render_SplatRenderer_nativeDraw(
     JNIEnv* env, jclass, jlong handle, jfloat x, jfloat y, jfloat z, jfloat zoom, jdoubleArray statsOut) {
     spatial::FrameStats stats = fromHandle(handle)->draw(x, y, z, zoom);
-    jdouble values[4] = {stats.gpuMs, stats.cpuMs, stats.projectMs, double(stats.visible)};
-    env->SetDoubleArrayRegion(statsOut, 0, 4, values);
+    jdouble values[6] = {stats.gpuMs, stats.cpuMs, stats.projectMs, double(stats.visible), double(stats.status),
+                         double(stats.vkResult)};
+    env->SetDoubleArrayRegion(statsOut, 0, 6, values);
 }
 
 // {count, focalPx, width, height, near, focus, far, maxLateral, maxMedial, fbWidth, fbHeight}
@@ -68,6 +69,26 @@ JNIEXPORT jstring JNICALL Java_dev_spatialwallpaper_render_SplatRenderer_nativeS
 JNIEXPORT void JNICALL Java_dev_spatialwallpaper_render_SplatRenderer_nativeSetFrameOffset(
     JNIEnv*, jclass, jlong handle, jfloat x, jfloat y) {
     fromHandle(handle)->setFrameOffset(x, y);
+}
+
+JNIEXPORT void JNICALL Java_dev_spatialwallpaper_render_SplatRenderer_nativeSetFocus(
+    JNIEnv*, jclass, jlong handle, jfloat focus) {
+    fromHandle(handle)->setFocus(focus);
+}
+
+JNIEXPORT void JNICALL Java_dev_spatialwallpaper_render_SplatRenderer_nativeSetHighlight(
+    JNIEnv*, jclass, jlong handle, jfloat depth, jfloat strength) {
+    fromHandle(handle)->setHighlight(depth, strength);
+}
+
+JNIEXPORT void JNICALL Java_dev_spatialwallpaper_render_SplatRenderer_nativeSetHighlightColor(
+    JNIEnv*, jclass, jlong handle, jfloat r, jfloat g, jfloat b) {
+    fromHandle(handle)->setHighlightColor(r, g, b);
+}
+
+JNIEXPORT void JNICALL Java_dev_spatialwallpaper_render_SplatRenderer_nativeSetDisplayP3(
+    JNIEnv*, jclass, jlong handle, jboolean p3) {
+    fromHandle(handle)->setDisplayP3(p3);
 }
 
 JNIEXPORT void JNICALL Java_dev_spatialwallpaper_render_SplatRenderer_nativeSetDebugMode(

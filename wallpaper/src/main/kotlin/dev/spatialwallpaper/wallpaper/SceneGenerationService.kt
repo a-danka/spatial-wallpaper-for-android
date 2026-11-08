@@ -29,7 +29,10 @@ import kotlin.concurrent.thread
  * all of it is returned.
  */
 class SceneGenerationService : Service() {
-    override fun onBind(intent: Intent?): IBinder? = null
+    // The app binds while it is open: it learns at once if this process dies (Android's
+    // low-memory killer took it mid-generation, and the app waited for progress forever),
+    // and the binding lends this process the app's foreground importance meanwhile.
+    override fun onBind(intent: Intent?): IBinder = android.os.Binder()
 
     override fun onStartCommand(intent: Intent, flags: Int, startId: Int): Int {
         if (intent.action == ACTION_CANCEL) {
@@ -43,7 +46,7 @@ class SceneGenerationService : Service() {
                     Scenes.scenesDir(this).listFiles { f -> f.name.startsWith("$base.") }?.forEach { it.delete() }
                     Scenes.photosDir(this).listFiles { f -> f.nameWithoutExtension == base }?.forEach { it.delete() }
                 }
-                broadcast(Intent(ACTION_PROGRESS).putExtra(EXTRA_TEXT, "Cancelled").putExtra(EXTRA_FAILED, true))
+                broadcast(Intent(ACTION_PROGRESS).putExtra(EXTRA_TEXT, "Scene creation cancelled").putExtra(EXTRA_FAILED, true))
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 Process.killProcess(Process.myPid())
@@ -63,15 +66,30 @@ class SceneGenerationService : Service() {
         val cancel = PendingIntent.getService(
             this, 1, Intent(this, SceneGenerationService::class.java).setAction(ACTION_CANCEL), PendingIntent.FLAG_IMMUTABLE,
         )
-        fun notification(text: String) = Notification.Builder(this, CHANNEL)
-            .setContentTitle("Creating spatial scene")
-            .setContentText(text)
-            .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentIntent(open)
-            .addAction(Notification.Action.Builder(null, "Cancel", cancel).build())
-            .setOngoing(true)
-            .setOnlyAlertOnce(true)
-            .build()
+        // Android 16's segmented progress (a Live Update where allowed): one segment per
+        // stage, the same plain-language stages and forward-only progress as the app.
+        var progress: Progress? = null
+        fun notification(text: String): Notification {
+            val p = progress.advance(text).also { progress = it }
+            val percent = (p.fraction * 100).toInt().coerceIn(0, 100)
+            val style = Notification.ProgressStyle()
+                .setStyledByProgress(true)
+                .setProgressSegments(STAGES.map { Notification.ProgressStyle.Segment(it) })
+                .setProgressPoints(STAGES.runningFold(0) { a, b -> a + b }.drop(1).dropLast(1).map { Notification.ProgressStyle.Point(it) })
+                .setProgress(percent)
+            return Notification.Builder(this, CHANNEL)
+                .setContentTitle(p.label)
+                .setContentText("Creating your spatial scene")
+                .setSmallIcon(R.drawable.ic_wallpaper)
+                .setStyle(style)
+                .setShortCriticalText("$percent%")
+                .setRequestPromotedOngoing(true)
+                .setContentIntent(open)
+                .addAction(Notification.Action.Builder(null, "Cancel", cancel).build())
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .build()
+        }
         startForeground(ID, notification("Starting"), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING)
         if (running) return START_NOT_STICKY  // one photo at a time
         main.removeCallbacks(endWarm)  // a photo within the warm period: keep this process
@@ -138,7 +156,7 @@ class SceneGenerationService : Service() {
                 listOf(scene, full, photo).forEach { it.delete() }
                 broadcast(
                     Intent(ACTION_PROGRESS)
-                        .putExtra(EXTRA_TEXT, if (wasCancelled) "Cancelled" else "Failed: ${t.message ?: t}")
+                        .putExtra(EXTRA_TEXT, if (wasCancelled) "Scene creation cancelled" else "Couldn't create the scene. Try again.")
                         .putExtra(EXTRA_FAILED, true),
                 )
             } finally {
@@ -151,7 +169,7 @@ class SceneGenerationService : Service() {
                     manager.notify(ID, Notification.Builder(this, CHANNEL)
                         .setContentTitle("Spatial scene created")
                         .setContentText("Ready for another photo for a minute")
-                        .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                        .setSmallIcon(R.drawable.ic_wallpaper)
                         .setContentIntent(open)
                         .build())
                     running = false
@@ -184,6 +202,8 @@ class SceneGenerationService : Service() {
     }
 
     companion object {
+        /** Progress segments (percent): getting ready, understanding depth, building, finishing. */
+        private val STAGES = listOf(5, 78, 7, 10)
         const val TAG = "SpatialGeneration"
         const val ACTION_PROGRESS = "dev.spatialwallpaper.wallpaper.GENERATION_PROGRESS"
         const val ACTION_CANCEL = "dev.spatialwallpaper.wallpaper.CANCEL_GENERATION"
