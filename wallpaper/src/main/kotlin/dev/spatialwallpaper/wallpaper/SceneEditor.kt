@@ -525,6 +525,14 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
                         androidx.compose.foundation.Image(it, contentDescription = null, contentScale = androidx.compose.ui.layout.ContentScale.Crop, modifier = Modifier.fillMaxSize())
                     }
                 }
+                // Opening: the 3D view loads its scene (about 0.3 s); say so on the black.
+                val loading = !closing && backProgress == 0f && lastFrame == null && !liveDrawn
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = loading,
+                    enter = fadeIn(MaterialTheme.motionScheme.defaultEffectsSpec()),
+                    exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()),
+                    modifier = Modifier.align(Alignment.Center),
+                ) { LoadingIndicator(Modifier.size(72.dp)) }
             }
 
             // Gestures over the preview: tap sets the focus; drag tilts (or moves the framing).

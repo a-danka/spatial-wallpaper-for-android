@@ -35,6 +35,16 @@ data class EdgeDepths(val xNear: Float, val xFar: Float, val yNear: Float, val y
  * source image's border. These are what the motion could pull on screen, so their depths,
  * not the scene's, set the overscan. Falls back to the scene's range for an empty band.
  */
+/** [edgeDepths] of a file, cached by path and modification time (the scan reads every splat). */
+object EdgeDepthCache {
+    private val cache = android.util.LruCache<String, EdgeDepths>(16)
+
+    fun of(file: File, scene: SceneGeometry): EdgeDepths {
+        val key = "${file.path}@${file.lastModified()}"
+        return cache.get(key) ?: edgeDepths(file, scene).also { cache.put(key, it) }
+    }
+}
+
 fun edgeDepths(file: File, scene: SceneGeometry, band: Float = 0.04f): EdgeDepths {
     var xn = Float.MAX_VALUE; var xf = 0f; var yn = Float.MAX_VALUE; var yf = 0f
     val bx = band * scene.width

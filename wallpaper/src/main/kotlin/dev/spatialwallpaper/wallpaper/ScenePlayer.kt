@@ -199,7 +199,7 @@ class ScenePlayer(private val context: Context, private val tag: String) : Senso
         runCatching {
             val raw = readSceneGeometry(file)
             // A cropped scene has lost its border splats: use the depths stored before.
-            edges = raw.storedEdges ?: edgeDepths(file, raw)
+            edges = raw.storedEdges ?: EdgeDepthCache.of(file, raw)
             // A fitted scene stores its focus; the editor's unpruned one takes the setting.
             val scene = if (editing != null) settings.focus?.let { raw.copy(focus = it) } ?: raw else raw
             geometry = scene

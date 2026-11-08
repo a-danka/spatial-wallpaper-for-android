@@ -28,6 +28,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.platform.LocalDensity
@@ -150,8 +151,22 @@ class MainActivity : ComponentActivity() {
 
     private fun open(scene: File, reveal: Boolean = false) {
         if (editor != null) return
-        editor = SceneEditor(this, scene, reveal).also { it.setShown(true) }
+        if (opening != null) return
+        // The slow part of building the editor (scanning the unpruned scene's border
+        // depths, 50-100 ms) runs here off the main thread, so the tap answers at once;
+        // the tile shows that it is opening meanwhile.
+        opening = scene
+        val unpruned = Scenes.fullOf(this, scene) ?: scene
+        Thread({
+            runCatching { EdgeDepthCache.of(unpruned, readSceneGeometry(unpruned)) }
+            runOnUiThread {
+                opening = null
+                if (editor == null && !isDestroyed) editor = SceneEditor(this, scene, reveal).also { it.setShown(true) }
+            }
+        }, "open-scene").start()
     }
+
+    private var opening by mutableStateOf<File?>(null)  // a scene being opened (tile feedback)
 
     override fun onResume() {
         super.onResume()
@@ -245,6 +260,7 @@ class MainActivity : ComponentActivity() {
                             onRetryDismissed = ::dropRetry,
                             onPicked = ::startGeneration,
                             onOpen = { open(it) },
+                            opening = opening,
                             onInstall = ::installModel,
                             onCancel = {
                                 cancelRequested = true
@@ -522,6 +538,7 @@ private fun Library(
     onCancel: () -> Unit,
     onSettings: () -> Unit,
     onDelete: (List<File>) -> Unit,
+    opening: File? = null,
 ) {
     // Selection (long-press a tile): delete several scenes at once.
     var selected by remember { mutableStateOf(emptySet<String>()) }
@@ -563,26 +580,50 @@ private fun Library(
     Scaffold(
         modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
         topBar = {
-            if (selecting) TopAppBar(
-                title = { Text("${selected.size} selected") },
+            // One bar for both modes, so its height (and the grid under it) never jumps:
+            // selection swaps its contents and tints it.
+            val effects = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
+            val barColor by androidx.compose.animation.animateColorAsState(
+                if (selecting) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.surface,
+                MaterialTheme.motionScheme.defaultEffectsSpec(), label = "bar",
+            )
+            val barScrolledColor by androidx.compose.animation.animateColorAsState(
+                if (selecting) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainer,
+                MaterialTheme.motionScheme.defaultEffectsSpec(), label = "barScrolled",
+            )
+            LargeFlexibleTopAppBar(
+                title = {
+                    androidx.compose.animation.AnimatedContent(
+                        selecting,
+                        transitionSpec = { androidx.compose.animation.fadeIn(effects) togetherWith androidx.compose.animation.fadeOut(effects) },
+                        label = "title",
+                    ) { inSelection -> if (inSelection) Text("${selected.size} selected") else AppLogo() }
+                },
                 navigationIcon = {
-                    IconButton(onClick = { selected = emptySet() }) {
-                        Icon(painterResource(R.drawable.ic_close), contentDescription = "Cancel selection")
+                    androidx.compose.animation.AnimatedVisibility(
+                        selecting,
+                        enter = androidx.compose.animation.fadeIn(effects) + androidx.compose.animation.expandHorizontally(),
+                        exit = androidx.compose.animation.fadeOut(effects) + androidx.compose.animation.shrinkHorizontally(),
+                    ) {
+                        IconButton(onClick = { selected = emptySet() }) {
+                            Icon(painterResource(R.drawable.ic_close), contentDescription = "Cancel selection")
+                        }
                     }
                 },
                 actions = {
-                    IconButton(onClick = { confirmDelete = true }) {
-                        Icon(painterResource(R.drawable.ic_delete), contentDescription = "Delete selected")
+                    androidx.compose.animation.Crossfade(selecting, animationSpec = effects, label = "actions") { inSelection ->
+                        if (inSelection) {
+                            IconButton(onClick = { confirmDelete = true }) {
+                                Icon(painterResource(R.drawable.ic_delete), contentDescription = "Delete selected")
+                            }
+                        } else {
+                            IconButton(onClick = onSettings) {
+                                Icon(painterResource(R.drawable.ic_settings), contentDescription = "Settings")
+                            }
+                        }
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-            ) else LargeFlexibleTopAppBar(
-                title = { AppLogo() },
-                actions = {
-                    IconButton(onClick = onSettings) {
-                        Icon(painterResource(R.drawable.ic_settings), contentDescription = "Settings")
-                    }
-                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = barColor, scrolledContainerColor = barScrolledColor),
                 scrollBehavior = scroll,
             )
         },
@@ -628,6 +669,7 @@ private fun Library(
                 SceneTile(
                     scene, isHome = scene == current, isLock = scene == currentLock,
                     selecting = selecting, selected = scene.path in selected,
+                    opening = scene == opening,
                     onOpen = { if (selecting) toggle() else onOpen(scene) },
                     onLongPress = toggle,
                 )
@@ -739,6 +781,7 @@ private fun SceneTile(
     isLock: Boolean,
     selecting: Boolean,
     selected: Boolean,
+    opening: Boolean,
     onOpen: () -> Unit,
     onLongPress: () -> Unit,
 ) {
@@ -759,8 +802,17 @@ private fun SceneTile(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val corner by animateDpAsState(if (pressed || selected) 16.dp else 28.dp, MaterialTheme.motionScheme.fastSpatialSpec(), label = "corner")
-    // A selected tile shrinks inside its cell, as in Photos.
-    val scale by animateFloatAsState(if (selected) 0.88f else 1f, MaterialTheme.motionScheme.fastSpatialSpec(), label = "scale")
+    // Two independent scales, multiplied: a pressed or opening tile dips a little (fast
+    // spring), a selected one shrinks inside its cell as in Photos (gentler spring). Kept
+    // apart, a long press (press, then select, then release) blends instead of one value
+    // being redirected mid-spring, which made the tile jump.
+    val pressScale by animateFloatAsState(
+        if (pressed || opening) 0.95f else 1f, MaterialTheme.motionScheme.fastSpatialSpec(), label = "press",
+    )
+    val selectScale by animateFloatAsState(
+        if (selected) 0.9f else 1f, MaterialTheme.motionScheme.defaultSpatialSpec(), label = "select",
+    )
+    val scale = pressScale * selectScale
     val shape = RoundedCornerShape(corner)
     Box(Modifier.fillMaxWidth().aspectRatio(aspect)) {
     Box(
@@ -777,7 +829,10 @@ private fun SceneTile(
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                     onLongPress()
                 },
-                onClick = onOpen,
+                onClick = {
+                    if (!selecting) haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
+                    onOpen()
+                },
             )
             .semantics(mergeDescendants = true) {
                 if (selecting) {
@@ -796,6 +851,17 @@ private fun SceneTile(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
             )
+        }
+        // Opening: a scrim and the expressive loading indicator over the photo.
+        androidx.compose.animation.AnimatedVisibility(
+            visible = opening,
+            enter = androidx.compose.animation.fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()),
+            exit = androidx.compose.animation.fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)), contentAlignment = Alignment.Center) {
+                LoadingIndicator(Modifier.size(56.dp))
+            }
         }
         badge?.let {
             Surface(
