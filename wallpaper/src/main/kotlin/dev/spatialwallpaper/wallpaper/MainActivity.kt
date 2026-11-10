@@ -1171,6 +1171,7 @@ private fun progressOf(text: String): Progress? {
     val depth = "Understanding depth"
     val build = "Building the scene"
     val finish = "Finishing touches"
+    fractionOf("depth_tta")?.let { return Progress(depth, 0.05f + 0.30f * it) }  // Lab: A2's mirrored pass
     fractionOf("patch_vit")?.let { return Progress(depth, 0.05f + 0.65f * it) }
     fractionOf("depth_tail")?.let { return Progress(depth, 0.75f + 0.08f * it) }
     val done = Regex("""^(\w+): [\d.,]+ s$""").find(text)?.groupValues?.get(1)
@@ -1355,6 +1356,23 @@ private fun SettingsScreen(
             )
             Text(
                 "Changes apply the next time the wallpaper is shown.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp),
+            )
+            // Pilot: generation experiments (SHARP_IMPROVEMENTS.md), for A/B on new scenes.
+            var lab by remember { mutableStateOf(Scenes.lab(context)) }
+            fun setLab(next: Scenes.Lab) { lab = next; Scenes.setLab(context, next) }
+            GroupTitle("Lab")
+            Group(
+                {
+                    OptionRow("Steadier depth", "Estimate depth twice, from the photo and its mirror image, and average (A2). Takes about 30 s longer.", lab.depthTta) {
+                        setLab(lab.copy(depthTta = it))
+                    }
+                },
+            )
+            Text(
+                "Experiments for new scenes. Create the same photo with a switch on and off to compare.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 16.dp),

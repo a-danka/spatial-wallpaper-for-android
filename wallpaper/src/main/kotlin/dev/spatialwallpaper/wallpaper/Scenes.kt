@@ -321,6 +321,21 @@ object Scenes {
         )
     }
 
+    /**
+     * Generation experiments from SHARP_IMPROVEMENTS.md (pilot branch), switched in
+     * Settings > Lab and read when a scene is created.
+     */
+    data class Lab(
+        /** A2: average SHARP's depth with the mirrored photo's (a second depth pass). */
+        val depthTta: Boolean = false,
+    )
+
+    fun lab(context: Context): Lab = Lab(depthTta = prefs(context).getBoolean("lab_depth_tta", false))
+
+    fun setLab(context: Context, lab: Lab) {
+        prefs(context).edit().putBoolean("lab_depth_tta", lab.depthTta).commit()
+    }
+
     fun setOptions(context: Context, options: Options) {
         prefs(context).edit()
             .putBoolean("battery_saver", options.batterySaver)

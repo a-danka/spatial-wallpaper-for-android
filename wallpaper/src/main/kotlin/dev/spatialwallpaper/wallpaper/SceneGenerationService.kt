@@ -146,7 +146,16 @@ class SceneGenerationService : Service() {
                 val sharp = obtainGenerator()
                 sharp.status = status
                 sharp.cancelled = { cancelRequested }
+                sharp.depthTta = Scenes.lab(this).depthTta
                 val result = sharp.generate(loadPhoto(photo), full)
+                // Lab numbers that outlive logcat (the pilot's reviews need them).
+                result.optJSONObject("seconds")?.let { s ->
+                    if (s.has("depth_tta")) EventLog.add(
+                        this, "depth TTA on ${photo.name}: pass %.1f s, mean change %.2f%%, >5%% on %.1f%% px, total %.1f s".format(
+                            s.optDouble("depth_tta"), 100 * s.optDouble("tta_mean_change"), 100 * s.optDouble("tta_over_5pct"), s.optDouble("total"),
+                        ),
+                    )
+                }
                 if (cancelRequested) throw java.util.concurrent.CancellationException("generation cancelled")
                 // Load patch_vit for a next photo now, while the CPU does the rest (~15 s).
                 sharp.status = {}

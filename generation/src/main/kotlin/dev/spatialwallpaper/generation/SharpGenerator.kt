@@ -38,6 +38,15 @@ class SharpGenerator(
     /** Kept for several photos ([prewarm], [close]) instead of freeing everything after one. */
     private val reusable: Boolean = false,
 ) {
+    /**
+     * SHARP_IMPROVEMENTS.md A2, depth test-time augmentation (pilot; per photo): the depth
+     * of the mirrored photo, mirrored back, averaged with the normal depth before the
+     * Gaussian decoder. SHARP's depth changes by more than 10% on 10-14% of pixels when a
+     * photo is mirrored (PLAN.md section 8); averaging halves that noise. Costs a second
+     * depth pass (35 patch runs, image ViT, depth decoder and tail).
+     */
+    var depthTta: Boolean = false
+
     private val env = Environment.create()
     private var timings = JSONObject()
 
@@ -80,15 +89,31 @@ class SharpGenerator(
         val image01 = step("preprocess") { resizeToModel(photo) }
         dump("image01", image01)
 
-        // ViT encoders: 35 patches, then the low-resolution view.
-        // Held in an array so generateWith can drop it once the patches are cut.
-        val pyramid = arrayOf<Pyramid?>(step("patching") { Pyramid(image01) })
-        val patchEnc = FloatArray(layout.patches * Sharp.TOKENS)
-        val patchLat0 = FloatArray(layout.full * Sharp.TOKENS)
-        val patchLat1 = FloatArray(layout.full * Sharp.TOKENS)
         val warmStart = SystemClock.elapsedRealtimeNanos()
         val patchVit = takeWarm()?.also { timings.put("load_patch_vit", seconds(warmStart)).put("patch_vit_prewarmed", true) }
             ?: Stage("patch_vit")
+        // A2: the mirrored photo's depth first, with its own stage loads, so the normal pass's
+        // depth decoder outputs (read later by the Gaussian decoder) stay untouched, and the
+        // normal prefetch starts only afterwards (one copy of each stage at a time). Before
+        // the normal pass's pyramid and patch arrays exist: both sets don't fit the heap.
+        val mirrored = if (!depthTta) null else try {
+            step("depth_tta") { mirroredDisparity(image01, patchVit) }
+        } catch (t: Throwable) {
+            patchVit.close()
+            throw t
+        }
+        // ViT encoders: 35 patches, then the low-resolution view.
+        // Held in an array so generateWith can drop it once the patches are cut.
+        val pyramid = arrayOf<Pyramid?>(step("patching") { Pyramid(image01) })
+        // The patch encodings and latents (83 + 2 x 59 MB), held in an array so generateWith
+        // can drop them once the depth decoder has them: with the decoder body (151 MB) they
+        // would otherwise stay on the Java heap through the Gaussian decoder, which then
+        // ran out of the 512 MB heap now and then (JNI "java_array == null").
+        val patchOut = arrayOf<FloatArray?>(
+            FloatArray(layout.patches * Sharp.TOKENS),
+            FloatArray(layout.full * Sharp.TOKENS),
+            FloatArray(layout.full * Sharp.TOKENS),
+        )
         // The 35 patch runs keep the GPU busy for ~19 s while the CPU mostly waits: load
         // every later stage meanwhile (after patch_vit, so two ViT loads never overlap).
         val prefetch = Prefetch(listOf(
@@ -96,7 +121,7 @@ class SharpGenerator(
             "gaussian_decoder" to true, "compose" to false,
         ))
         try {
-            return generateWith(photo, out, total, image01, pyramid, patchVit, prefetch, patchEnc, patchLat0, patchLat1)
+            return generateWith(photo, out, total, image01, pyramid, patchVit, prefetch, patchOut, mirrored)
         } finally {
             prefetch.close()
             if (!reusable) env.close()
@@ -111,9 +136,8 @@ class SharpGenerator(
         pyramid: Array<Pyramid?>,
         patchVit: Stage,
         prefetch: Prefetch,
-        patchEnc: FloatArray,
-        patchLat0: FloatArray,
-        patchLat1: FloatArray,
+        patchOut: Array<FloatArray?>,  // encodings, lat0, lat1; dropped after the depth decoder
+        mirrored: FloatArray?,  // A2: the mirrored photo's disparity, mirrored back
     ): JSONObject {
         patchVit.use { vit ->
             val patch = FloatArray(3 * Sharp.VIT * Sharp.VIT)
@@ -124,17 +148,17 @@ class SharpGenerator(
                     pyramid[0]!!.patch(i, patch, layout)
                     vit.input(0).writeFloat(patch)
                     vit.run()
-                    vit.output(0).readFloat().copyInto(patchEnc, i * Sharp.TOKENS)
+                    vit.output(0).readFloat().copyInto(patchOut[0]!!, i * Sharp.TOKENS)
                     if (i < layout.full) {
-                        vit.output(1).readFloat().copyInto(patchLat0, i * Sharp.TOKENS)
-                        vit.output(2).readFloat().copyInto(patchLat1, i * Sharp.TOKENS)
+                        vit.output(1).readFloat().copyInto(patchOut[1]!!, i * Sharp.TOKENS)
+                        vit.output(2).readFloat().copyInto(patchOut[2]!!, i * Sharp.TOKENS)
                     }
                 }
             }
         }
         val lowres = pyramid[0]!!.quarter
         pyramid[0] = null
-        dump("patch_enc", patchEnc)
+        dump("patch_enc", patchOut[0]!!)
         val imageEnc = step("wait_image_vit") { prefetch.take("image_vit") }.use { vit ->
             step("image_vit") {
                 vit.input(0).writeFloat(lowres)
@@ -146,18 +170,40 @@ class SharpGenerator(
         // Depth: the decoder body, then the level-0 tail in 16 windows.
         val decoder = step("wait_decoders") { prefetch.take(layout.decoderStage) }
         try {
-            val (body, lat0) = step("depth_decoder") {
-                decoder.input(0).writeFloat(patchEnc)
-                decoder.input(1).writeFloat(patchLat0)
-                decoder.input(2).writeFloat(patchLat1)
+            // The body (151 MB) only feeds the depth tail: held in an array and dropped after it.
+            val body = arrayOfNulls<FloatArray>(1)
+            val lat0 = step("depth_decoder") {
+                decoder.input(0).writeFloat(patchOut[0]!!)
+                decoder.input(1).writeFloat(patchOut[1]!!)
+                decoder.input(2).writeFloat(patchOut[2]!!)
                 decoder.input(3).writeFloat(imageEnc)
+                patchOut.fill(null)
                 decoder.run()
-                decoder.output(0).readFloat() to decoder.output(1).readFloat()
+                body[0] = decoder.output(0).readFloat()
+                decoder.output(1).readFloat()
             }
             dump("image_enc", imageEnc)
-            dump("depth_body", body)
-            val disparity = prefetch.take("depth_tail").use { tail -> step("depth_tail") { runDepthTail(tail, body, lat0) } }
+            dump("depth_body", body[0]!!)
+            val disparity = prefetch.take("depth_tail").use { tail -> step("depth_tail") { runDepthTail(tail, body[0]!!, lat0) } }
+            body[0] = null
             dump("disparity", disparity)
+            if (mirrored != null) {
+                // Average in disparity space; report how much the visible surface moved.
+                val plane = Sharp.IMAGE * Sharp.IMAGE
+                var sum = 0.0
+                var big = 0
+                for (i in disparity.indices) {
+                    val avg = 0.5f * (disparity[i] + mirrored[i])
+                    if (i < plane) {
+                        val rel = kotlin.math.abs(avg - disparity[i]) / disparity[i].coerceAtLeast(1e-6f)
+                        sum += rel
+                        if (rel > 0.05f) big++
+                    }
+                    disparity[i] = avg
+                }
+                timings.put("tta_mean_change", sum / plane).put("tta_over_5pct", big.toDouble() / plane)
+                dump("disparity_tta", disparity)
+            }
 
             // Gaussian decoder: the photo, disparity and the decoder's five feature maps.
             val factor = floatArrayOf(photo.focalPx / photo.width)
@@ -235,7 +281,75 @@ class SharpGenerator(
     }
 
     /** pipeline.run_depth_tail: crop each window, run, keep its tile, stitch [2, 1536, 1536]. */
-    private fun runDepthTail(tail: Stage, body: FloatArray, lat0: FloatArray): FloatArray {
+    /**
+     * A2: SHARP's depth for the mirrored photo, mirrored back ([2, 1536, 1536]). Reuses the
+     * loaded patch ViT; loads the image ViT, depth decoder and tail in the background
+     * meanwhile and frees them after.
+     */
+    private fun mirroredDisparity(image01: FloatArray, patchVit: Stage): FloatArray {
+        val n = Sharp.IMAGE
+        val plane = n * n
+        val prefetch = Prefetch(listOf("image_vit" to true, layout.decoderStage to true, "depth_tail" to true))
+        try {
+            val pyramid = arrayOf<Pyramid?>(Pyramid(FloatArray(image01.size) { i ->
+                val c = i / plane
+                val y = (i % plane) / n
+                val x = i % n
+                image01[c * plane + y * n + (n - 1 - x)]
+            }))
+            val outs = arrayOf<FloatArray?>(
+                FloatArray(layout.patches * Sharp.TOKENS),
+                FloatArray(layout.full * Sharp.TOKENS),
+                FloatArray(layout.full * Sharp.TOKENS),
+            )
+            val patch = FloatArray(3 * Sharp.VIT * Sharp.VIT)
+            for (i in 0 until layout.patches) {
+                checkCancelled()
+                status("depth_tta ${i + 1}/${layout.patches}")
+                pyramid[0]!!.patch(i, patch, layout)
+                patchVit.input(0).writeFloat(patch)
+                patchVit.run()
+                patchVit.output(0).readFloat().copyInto(outs[0]!!, i * Sharp.TOKENS)
+                if (i < layout.full) {
+                    patchVit.output(1).readFloat().copyInto(outs[1]!!, i * Sharp.TOKENS)
+                    patchVit.output(2).readFloat().copyInto(outs[2]!!, i * Sharp.TOKENS)
+                }
+            }
+            val lowres = pyramid[0]!!.quarter
+            pyramid[0] = null
+            val imageEnc = prefetch.take("image_vit").use { vit ->
+                vit.input(0).writeFloat(lowres)
+                vit.run()
+                vit.output(0).readFloat()
+            }
+            val body = arrayOfNulls<FloatArray>(1)
+            val lat0 = prefetch.take(layout.decoderStage).use { decoder ->
+                decoder.input(0).writeFloat(outs[0]!!)
+                decoder.input(1).writeFloat(outs[1]!!)
+                decoder.input(2).writeFloat(outs[2]!!)
+                decoder.input(3).writeFloat(imageEnc)
+                outs.fill(null)
+                decoder.run()
+                body[0] = decoder.output(0).readFloat()
+                decoder.output(1).readFloat()
+            }
+            val flipped = prefetch.take("depth_tail").use { tail -> runDepthTail(tail, body[0]!!, lat0, "depth_tta_tail") }
+            body[0] = null
+            for (c in 0 until 2) for (y in 0 until n) {
+                val row = c * plane + y * n
+                for (x in 0 until n / 2) {
+                    val t = flipped[row + x]
+                    flipped[row + x] = flipped[row + n - 1 - x]
+                    flipped[row + n - 1 - x] = t
+                }
+            }
+            return flipped
+        } finally {
+            prefetch.close()
+        }
+    }
+
+    private fun runDepthTail(tail: Stage, body: FloatArray, lat0: FloatArray, label: String = "depth_tail"): FloatArray {
         val bodySize = 384  // body is [256, 384, 384]; windows are 104 x 104 of it
         val latSize = 96  // lat0 is [1024, 96, 96]; windows are 26 x 26
         val bw = Sharp.WINDOW / 2
@@ -249,7 +363,7 @@ class SharpGenerator(
         var k = 0
         for ((ti, wy) in Sharp.windowStarts.withIndex()) for ((tj, wx) in Sharp.windowStarts.withIndex()) {
             checkCancelled()
-            status("depth_tail ${++k}/16")
+            status("$label ${++k}/16")
             crop(body, 256, bodySize, wy / 2, wx / 2, bw, bodyCrop)
             crop(lat0, 1024, latSize, wy / 8, wx / 8, lw, latCrop)
             tail.input(0).writeFloat(bodyCrop)
