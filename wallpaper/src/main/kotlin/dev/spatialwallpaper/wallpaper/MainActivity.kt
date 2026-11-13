@@ -221,6 +221,10 @@ class MainActivity : ComponentActivity() {
             view.animate().alpha(0f).setStartDelay(left).setDuration(200).withEndAction { view.remove() }.start()
         }
         enableEdgeToEdge()
+        // For the activity's whole life, not just while it is shown: a generation that ends
+        // while the phone is locked must still clear its progress (it used to stay forever,
+        // and its scene was later deleted as "lost" when the generation process exited).
+        registerReceiver(receiver, IntentFilter(SceneGenerationService.ACTION_PROGRESS), RECEIVER_NOT_EXPORTED)
         if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 0)
         }
@@ -313,18 +317,42 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        registerReceiver(receiver, IntentFilter(SceneGenerationService.ACTION_PROGRESS), RECEIVER_NOT_EXPORTED)
         // Watch the generation process (also one started later): see generationLost.
         bindService(Intent(this, SceneGenerationService::class.java), watcher, 0)
-        // It may have died while the app was in the background.
-        if (progress != null && generating != null && !generatorAlive()) generationLost()
+        // It may have finished, or died, while the app was in the background.
+        if (progress != null && generating != null) {
+            if (finishedScene() != null) generationFinished() else if (!generatorAlive()) generationLost()
+        }
         refresh()
     }
 
     override fun onStop() {
         unbindService(watcher)
-        unregisterReceiver(receiver)
         super.onStop()
+    }
+
+    override fun onDestroy() {
+        unregisterReceiver(receiver)
+        super.onDestroy()
+    }
+
+    /**
+     * The scene of the generation in progress, if it is complete: the service writes the
+     * fitted scene under a temporary name and renames it last, so the file existing means
+     * done. The app checks this because it can miss the service's "done" broadcast.
+     */
+    private fun finishedScene(): File? = generating?.let { photo ->
+        File(Scenes.scenesDir(this), photo.nameWithoutExtension + ".spscene").takeIf { it.isFile }
+    }
+
+    /** The scene finished while the app missed the broadcast (e.g. the phone was locked). */
+    private fun generationFinished() {
+        EventLog.add(this, "app: ${generating?.name} finished while the app was away")
+        cancelRequested = false
+        progress = null
+        generating = null
+        lastMessage = "Your scene is ready"
+        refresh()
     }
 
     private var cancelRequested = false
@@ -348,8 +376,11 @@ class MainActivity : ComponentActivity() {
         override fun onServiceConnected(name: android.content.ComponentName?, service: android.os.IBinder?) = Unit
         override fun onServiceDisconnected(name: android.content.ComponentName?) {
             // The generation process ended. Normally after reporting (done, failed or
-            // cancelled, which already cleared the progress); otherwise it was killed.
-            if (progress != null && generating != null) generationLost()
+            // cancelled, which already cleared the progress); otherwise it finished while
+            // the report was missed, or it was killed.
+            if (progress != null && generating != null) {
+                if (finishedScene() != null) generationFinished() else generationLost()
+            }
         }
     }
 
@@ -367,7 +398,10 @@ class MainActivity : ComponentActivity() {
         progress = null
         generating = null
         val base = photo?.nameWithoutExtension
-        if (base != null) Scenes.scenesDir(this).listFiles { f -> f.name.startsWith("$base.") }?.forEach { it.delete() }
+        // Never a finished scene (finishedScene() is checked first, this is a last guard).
+        if (base != null && !File(Scenes.scenesDir(this), "$base.spscene").isFile) {
+            Scenes.scenesDir(this).listFiles { f -> f.name.startsWith("$base.") }?.forEach { it.delete() }
+        }
         val exit = getSystemService(android.app.ActivityManager::class.java)
             .getHistoricalProcessExitReasons(packageName, 0, 5)
             .firstOrNull { it.processName == "$packageName:generate" && System.currentTimeMillis() - it.timestamp < 10 * 60_000 }

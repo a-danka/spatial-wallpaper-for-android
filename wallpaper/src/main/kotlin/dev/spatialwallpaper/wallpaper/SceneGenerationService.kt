@@ -172,10 +172,15 @@ class SceneGenerationService : Service() {
                 )
                 Scenes.saveSettings(this, scene, settings)
                 status("Fitting the scene to this screen")
+                // Fitted into a temporary file, renamed when complete: the app (which can miss
+                // the "done" broadcast while it is in the background) takes an existing scene
+                // file as a finished scene.
+                val fitting = File(scene.path + ".tmp")
                 val fit = ScenePrep.prepare(
-                    full, scene, screenW, screenH, intensity = settings.intensity, focus = focus,
+                    full, fitting, screenW, screenH, intensity = settings.intensity, focus = focus,
                     offsetX = settings.frameX, offsetY = settings.frameY,
                 )
+                check(fitting.renameTo(scene)) { "could not move the fitted scene into place" }
                 result.put("subject_focus", focus?.toDouble() ?: org.json.JSONObject.NULL)
                 result.put("auto_depth", org.json.JSONObject().put("depth", settings.intensity.toDouble())
                     .put("holes", org.json.JSONArray(settings.holes.orEmpty().map { it.toDouble() })))
@@ -193,7 +198,7 @@ class SceneGenerationService : Service() {
                 val wasCancelled = t is java.util.concurrent.CancellationException
                 if (wasCancelled) Log.i(TAG, "generation cancelled") else Log.e(TAG, "generation failed", t)
                 // Nothing half-made stays behind: no scene means no library entry, so drop the photo copy too.
-                listOf(scene, full, photo).forEach { it.delete() }
+                listOf(scene, File(scene.path + ".tmp"), full, photo).forEach { it.delete() }
                 broadcast(
                     Intent(ACTION_PROGRESS)
                         .putExtra(EXTRA_TEXT, if (wasCancelled) "Scene creation cancelled" else "Couldn't create the scene. Try again.")
