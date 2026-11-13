@@ -73,6 +73,10 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.ui.semantics.role
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -85,6 +89,7 @@ import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -123,6 +128,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -552,9 +558,8 @@ private fun Welcome(
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun WelcomePromise(onNext: () -> Unit) {
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+    OnboardingPage(
+        actions = { PrimaryAction("Get started", onClick = onNext) },
     ) {
         ParallaxDemo(Modifier.fillMaxWidth().aspectRatio(0.8f))
         Text("Bring your photos to life", style = MaterialTheme.typography.displaySmallEmphasized)
@@ -562,10 +567,49 @@ private fun WelcomePromise(onNext: () -> Unit) {
             "Turn a photo into a 3D scene that moves gently as you tilt your phone, as your wallpaper. " +
                 "It's made on this phone; nothing is uploaded.",
             style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Spacer(Modifier.height(8.dp))
-        Button(onClick = onNext, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) { Text("Get started") }
     }
+}
+
+/**
+ * An onboarding page: its content scrolls, its actions stay anchored at the bottom (MD3:
+ * the step's action is always in the same place, not wherever the content ends). Capped at
+ * 600 dp and centred on tablets and unfolded foldables, a readable single column.
+ */
+@Composable
+private fun OnboardingPage(
+    actions: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
+) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        Column(Modifier.widthIn(max = 600.dp).fillMaxSize()) {
+            Column(
+                Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+                content = content,
+            )
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                content = actions,
+            )
+        }
+    }
+}
+
+/** The page's primary action: a full-width expressive medium button (56 dp) from the size tokens. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun PrimaryAction(label: String, enabled: Boolean = true, onClick: () -> Unit) {
+    val size = ButtonDefaults.MediumContainerHeight
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier.fillMaxWidth().heightIn(min = size),
+        contentPadding = ButtonDefaults.contentPaddingFor(size),
+    ) { Text(label, style = ButtonDefaults.textStyleFor(size)) }
 }
 
 /**
@@ -585,7 +629,7 @@ private fun ParallaxDemo(modifier: Modifier = Modifier) {
     val c = MaterialTheme.colorScheme
     androidx.compose.foundation.Canvas(
         modifier
-            .clip(RoundedCornerShape(32.dp))
+            .clip(RoundedCornerShape(32.dp))  // the expressive extra-large-increased corner token
             .semantics { contentDescription = "A landscape whose layers shift against each other, like a spatial scene" },
     ) {
         val w = size.width
@@ -629,71 +673,101 @@ private fun WelcomeModel(
         uri?.let(onInstall)
     }
     var licence by remember { mutableStateOf(false) }
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+    val ready = missing.isEmpty() && installing == null
+    val import = { folderPicker.launch(null) }
+    OnboardingPage(
+        // One filled action at a time (MD3 emphasis): importing while the model is missing,
+        // "Done" once it's ready; "Later" is the quiet way out.
+        actions = {
+            when {
+                ready -> PrimaryAction("Done", onClick = onDone)
+                installing != null -> PrimaryAction("Installing…", enabled = false, onClick = {})
+                else -> {
+                    PrimaryAction("Import model bundle", onClick = import)
+                    TextButton(onClick = onDone) { Text("Later") }
+                }
+            }
+        },
     ) {
         Text("Set up the model", style = MaterialTheme.typography.headlineMediumEmphasized)
         Text(
             "Scenes are made by Apple's SHARP model, running on this phone's GPU. It needs to be installed once.",
             style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Apple SHARP", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                    Text(
+        // Model status: one segmented group with the licence below it, as in Settings.
+        Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
+            androidx.compose.material3.SegmentedListItem(
+                shapes = ListItemDefaults.segmentedShapes(0, 2),
+                colors = ListItemDefaults.segmentedColors(),
+                trailingContent = {
+                    // Status as a full-shape label: primary container once ready.
+                    Surface(
+                        shape = CircleShape,
+                        color = if (ready) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+                        contentColor = if (ready) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                    ) {
+                        Row(
+                            Modifier.height(28.dp).padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (ready) Icon(painterResource(R.drawable.ic_check), contentDescription = null, modifier = Modifier.size(16.dp))
+                            Text(
+                                when {
+                                    installing != null -> "Installing"
+                                    ready -> "Ready"
+                                    else -> "Not installed"
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
+                    }
+                },
+                supportingContent = {
+                    Column {
                         when {
-                            installing != null -> "Installing"
-                            missing.isEmpty() -> "Ready"
-                            else -> "Not installed"
-                        },
-                        style = MaterialTheme.typography.labelLarge,
-                        color = if (missing.isEmpty() && installing == null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                when {
-                    installing != null -> {
-                        Text(installing.first, style = MaterialTheme.typography.bodyMedium)
-                        LinearWavyProgressIndicator(progress = { installing.second }, modifier = Modifier.fillMaxWidth())
+                            installing != null -> {
+                                Text(installing.first, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                                Spacer(Modifier.height(8.dp))
+                                val shown by animateFloatAsState(installing.second, MaterialTheme.motionScheme.defaultEffectsSpec(), label = "install")
+                                LinearWavyProgressIndicator(progress = { shown }, modifier = Modifier.fillMaxWidth())
+                            }
+                            ready -> Text("Installed. You're ready to create scenes.")
+                            else -> Text("Copy the model bundle folder (about 1.3 GB) to the phone, then pick it here. You can also do this later.")
+                        }
+                        lastMessage?.let {
+                            Spacer(Modifier.height(8.dp))
+                            Text(it, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                        }
                     }
-                    missing.isNotEmpty() -> {
+                },
+            ) { Text("Apple SHARP") }
+            // The licence, folded away: a disclosure row whose chevron turns, with its state for TalkBack.
+            val turn by animateFloatAsState(if (licence) 180f else 0f, MaterialTheme.motionScheme.defaultSpatialSpec(), label = "chevron")
+            androidx.compose.material3.SegmentedListItem(
+                onClick = { licence = !licence },
+                shapes = ListItemDefaults.segmentedShapes(1, 2),
+                colors = ListItemDefaults.segmentedColors(),
+                modifier = Modifier.semantics { stateDescription = if (licence) "Expanded" else "Collapsed" },
+                trailingContent = {
+                    Icon(painterResource(R.drawable.ic_expand_more), contentDescription = null, modifier = Modifier.rotate(turn))
+                },
+                supportingContent = {
+                    androidx.compose.animation.AnimatedVisibility(
+                        licence,
+                        enter = androidx.compose.animation.expandVertically(MaterialTheme.motionScheme.defaultSpatialSpec()) +
+                            androidx.compose.animation.fadeIn(MaterialTheme.motionScheme.defaultEffectsSpec()),
+                        exit = androidx.compose.animation.shrinkVertically(MaterialTheme.motionScheme.fastSpatialSpec()) +
+                            androidx.compose.animation.fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()),
+                    ) {
                         Text(
-                            "Copy the model bundle folder (about 1.3 GB) to the phone, then pick it here. You can also do this later.",
-                            style = MaterialTheme.typography.bodyMedium,
+                            "Research preview. The SHARP model is under the Apple Machine Learning Research Model License: " +
+                                "research use only. The converted model is a modified version of Apple's.",
                         )
-                        FilledTonalButton(onClick = { folderPicker.launch(null) }) { Text("Import model bundle") }
                     }
-                    else -> Text("Installed. You're ready to create scenes.", style = MaterialTheme.typography.bodyMedium)
-                }
-            }
-        }
-        lastMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-        // The licence, folded away (one tap to read).
-        Surface(
-            onClick = { licence = !licence },
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("About the model licence", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                    Text(if (licence) "Hide" else "Show", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                }
-                androidx.compose.animation.AnimatedVisibility(licence) {
-                    Text(
-                        "Research preview. The SHARP model is under the Apple Machine Learning Research Model License: " +
-                            "research use only. The converted model is a modified version of Apple's.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-        Button(onClick = onDone, enabled = installing == null, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
-            Text(if (missing.isEmpty()) "Done" else "Later")
+                },
+            ) { Text("About the model licence") }
         }
     }
 }
@@ -794,45 +868,33 @@ private fun Library(
                         enter = androidx.compose.animation.fadeIn(effects) + androidx.compose.animation.expandHorizontally(),
                         exit = androidx.compose.animation.fadeOut(effects) + androidx.compose.animation.shrinkHorizontally(),
                     ) {
-                        IconButton(onClick = { selected = emptySet() }) {
-                            Icon(painterResource(R.drawable.ic_close), contentDescription = "Cancel selection")
-                        }
+                        BarAction(R.drawable.ic_close, "Cancel selection") { selected = emptySet() }
                     }
                 },
                 actions = {
                     androidx.compose.animation.Crossfade(selecting, animationSpec = effects, label = "actions") { inSelection ->
                         if (inSelection) {
+                            // Contextual actions, at most three and no overflow (MD3 top app bar):
+                            // select all, private mode (blurred thumbnails), delete.
+                            val chosen = scenes.filter { it.path in selected }
+                            val allPrivate = chosen.isNotEmpty() && chosen.all { Scenes.isPrivate(it, privateScenes) }
                             Row {
-                                IconButton(onClick = { confirmDelete = true }) {
-                                    Icon(painterResource(R.drawable.ic_delete), contentDescription = "Delete selected")
-                                }
-                                // Overflow: private mode (blurred thumbnails) for the selection.
-                                var menu by remember { mutableStateOf(false) }
-                                val chosen = scenes.filter { it.path in selected }
-                                val allPrivate = chosen.isNotEmpty() && chosen.all { Scenes.isPrivate(it, privateScenes) }
-                                Box {
-                                    IconButton(onClick = { menu = true }) {
-                                        Icon(painterResource(R.drawable.ic_more_vert), contentDescription = "More options")
-                                    }
-                                    androidx.compose.material3.DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                                        androidx.compose.material3.DropdownMenuItem(
-                                            text = { Text(if (allPrivate) "Make public" else "Make private") },
-                                            leadingIcon = {
-                                                Icon(painterResource(if (allPrivate) R.drawable.ic_lock_open else R.drawable.ic_lock), contentDescription = null)
-                                            },
-                                            onClick = {
-                                                menu = false
-                                                onSetPrivate(chosen, !allPrivate)
-                                                selected = emptySet()
-                                            },
-                                        )
+                                if (selected.size < scenes.size) {
+                                    BarAction(R.drawable.ic_select_all, "Select all") {
+                                        selected = scenes.mapTo(HashSet()) { it.path }
                                     }
                                 }
+                                BarAction(
+                                    if (allPrivate) R.drawable.ic_lock_open else R.drawable.ic_lock,
+                                    if (allPrivate) "Make public" else "Make private",
+                                ) {
+                                    onSetPrivate(chosen, !allPrivate)
+                                    selected = emptySet()
+                                }
+                                BarAction(R.drawable.ic_delete, "Delete") { confirmDelete = true }
                             }
                         } else {
-                            IconButton(onClick = onSettings) {
-                                Icon(painterResource(R.drawable.ic_settings), contentDescription = "Settings")
-                            }
+                            BarAction(R.drawable.ic_settings, "Settings", onClick = onSettings)
                         }
                     }
                 },
@@ -842,7 +904,15 @@ private fun Library(
         },
         snackbarHost = { SnackbarHost(snackbar) },
         floatingActionButton = {
-            if (canCreate && !empty && !selecting) {
+            // Scales in and out (MD3 FAB motion) rather than popping when selection or a
+            // generation starts and ends.
+            androidx.compose.animation.AnimatedVisibility(
+                visible = canCreate && !empty && !selecting,
+                enter = androidx.compose.animation.scaleIn(MaterialTheme.motionScheme.fastSpatialSpec(), initialScale = 0.6f) +
+                    androidx.compose.animation.fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()),
+                exit = androidx.compose.animation.scaleOut(MaterialTheme.motionScheme.fastSpatialSpec(), targetScale = 0.6f) +
+                    androidx.compose.animation.fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()),
+            ) {
                 ExtendedFloatingActionButton(
                     onClick = pick,
                     expanded = atTop,
@@ -897,6 +967,7 @@ private fun Library(
         val deletable = chosen - inUse.toSet()
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
+            icon = { Icon(painterResource(if (deletable.isEmpty()) R.drawable.ic_wallpaper else R.drawable.ic_delete), contentDescription = null) },
             title = { Text(if (deletable.isEmpty()) "These scenes are your wallpaper" else if (deletable.size == 1) "Delete 1 scene?" else "Delete ${deletable.size} scenes?") },
             text = {
                 Text(
@@ -918,6 +989,26 @@ private fun Library(
             dismissButton = { if (deletable.isNotEmpty()) TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
         )
     }
+}
+
+/** A top app bar icon button with its plain tooltip (MD3: every icon button has one). */
+@Composable
+private fun BarAction(icon: Int, label: String, onClick: () -> Unit) {
+    Tooltipped(label) { IconButton(onClick = onClick) { Icon(painterResource(icon), contentDescription = label) } }
+}
+
+/** [content] (an icon button) with a plain tooltip naming it, shown on long press. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun Tooltipped(label: String, above: Boolean = false, content: @Composable () -> Unit) {
+    androidx.compose.material3.TooltipBox(
+        positionProvider = androidx.compose.material3.TooltipDefaults.rememberTooltipPositionProvider(
+            if (above) androidx.compose.material3.TooltipAnchorPosition.Above else androidx.compose.material3.TooltipAnchorPosition.Below,
+        ),
+        tooltip = { PlainTooltip { Text(label) } },
+        state = androidx.compose.material3.rememberTooltipState(),
+        content = content,
+    )
 }
 
 /**
@@ -1013,10 +1104,13 @@ private fun SceneTile(
         isLock -> "Lock"
         else -> null
     }
-    // Corners tighten while pressed and spring back (§3.5).
+    // Corners tighten while pressed and spring back (§3.5): the extra-large shape token
+    // (28 dp) at rest, large (16 dp) pressed or selected.
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val corner by animateDpAsState(if (pressed || selected) 16.dp else 28.dp, MaterialTheme.motionScheme.fastSpatialSpec(), label = "corner")
+    val corner by animateDpAsState(
+        if (pressed || selected) ShapeLarge else ShapeExtraLarge, MaterialTheme.motionScheme.fastSpatialSpec(), label = "corner",
+    )
     // Two independent scales, multiplied: a pressed or opening tile dips a little (fast
     // spring), a selected one shrinks inside its cell as in Photos (gentler spring). Kept
     // apart, a long press (press, then select, then release) blends instead of one value
@@ -1078,19 +1172,15 @@ private fun SceneTile(
             exit = androidx.compose.animation.fadeOut(MaterialTheme.motionScheme.defaultEffectsSpec()),
             modifier = Modifier.fillMaxSize(),
         ) {
-            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.15f)), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.16f)), contentAlignment = Alignment.Center) {
                 Surface(
                     shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                     modifier = Modifier.size(56.dp),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            painterResource(R.drawable.ic_lock),
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(26.dp),
-                        )
+                        Icon(painterResource(R.drawable.ic_lock), contentDescription = null, modifier = Modifier.size(24.dp))
                     }
                 }
             }
@@ -1102,37 +1192,58 @@ private fun SceneTile(
             exit = androidx.compose.animation.fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()),
             modifier = Modifier.fillMaxSize(),
         ) {
-            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.32f)), contentAlignment = Alignment.Center) {
                 LoadingIndicator(Modifier.size(56.dp))
             }
         }
         badge?.let {
+            // Which screen it's on: a full-shape label (chip/badge shape token) with its icon.
             Surface(
                 color = MaterialTheme.colorScheme.primaryContainer,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.align(Alignment.TopStart).padding(10.dp),
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                shape = CircleShape,
+                modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
             ) {
-                Text(
-                    it,
-                    style = MaterialTheme.typography.labelLargeEmphasized,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.height(28.dp).padding(start = 8.dp, end = 12.dp),
+                ) {
+                    Icon(painterResource(if (isHome) R.drawable.ic_home else R.drawable.ic_lock), contentDescription = null, modifier = Modifier.size(16.dp))
+                    Text(it, style = MaterialTheme.typography.labelLargeEmphasized)
+                }
             }
         }
     }
-    if (selecting) {
-        // Selection mark, top right: filled with a check when selected, an empty ring otherwise.
+    // Selection mark, top right, while selecting: a ring on the surface colour (legible over
+    // any photo) that fills with primary and springs a check in when selected.
+    androidx.compose.animation.AnimatedVisibility(
+        visible = selecting,
+        enter = androidx.compose.animation.scaleIn(MaterialTheme.motionScheme.fastSpatialSpec()) +
+            androidx.compose.animation.fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()),
+        exit = androidx.compose.animation.scaleOut(MaterialTheme.motionScheme.fastSpatialSpec()) +
+            androidx.compose.animation.fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()),
+        modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
+    ) {
+        val colors = MaterialTheme.colorScheme
+        val fill by androidx.compose.animation.animateColorAsState(
+            if (selected) colors.primary else colors.surface.copy(alpha = 0.7f), MaterialTheme.motionScheme.fastEffectsSpec(), label = "markFill",
+        )
+        val ring by androidx.compose.animation.animateColorAsState(
+            if (selected) colors.primary else colors.onSurface, MaterialTheme.motionScheme.fastEffectsSpec(), label = "markRing",
+        )
         Box(
-            Modifier
-                .align(Alignment.TopEnd)
-                .padding(10.dp)
-                .size(28.dp)
-                .background(if (selected) MaterialTheme.colorScheme.primary else Color.Black.copy(alpha = 0.25f), CircleShape)
-                .border(2.dp, if (selected) MaterialTheme.colorScheme.primary else Color.White, CircleShape),
+            Modifier.size(28.dp).background(fill, CircleShape).border(2.dp, ring, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            if (selected) Icon(painterResource(R.drawable.ic_check), contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(18.dp))
+            androidx.compose.animation.AnimatedVisibility(
+                visible = selected,
+                enter = androidx.compose.animation.scaleIn(MaterialTheme.motionScheme.fastSpatialSpec()),
+                exit = androidx.compose.animation.scaleOut(MaterialTheme.motionScheme.fastSpatialSpec()) +
+                    androidx.compose.animation.fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()),
+            ) {
+                Icon(painterResource(R.drawable.ic_check), contentDescription = null, tint = colors.onPrimary, modifier = Modifier.size(18.dp))
+            }
         }
     }
     }
@@ -1147,39 +1258,37 @@ private fun GeneratingTile(photo: File?, progress: Progress, onCancel: () -> Uni
     val image by produceState<ImageBitmap?>(null, photo) {
         value = photo?.let { p -> withContext(Dispatchers.IO) { cropAtSize(p, null, aspect, 0f, 0f, TileImages.tileLong(context))?.asImageBitmap() } }
     }
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .aspectRatio(aspect)
-            .clip(RoundedCornerShape(28.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+    // Tonal rather than white on a black scrim: the photo is faded into the container colour
+    // (a fifth of its strength), so the on-surface label and the primary indicators keep
+    // their contrast over any photo, in light and dark theme.
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+        shape = RoundedCornerShape(ShapeExtraLarge),
+        modifier = Modifier.fillMaxWidth().aspectRatio(aspect),
     ) {
-        image?.let { Image(it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
-        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)))
+    Box {
+        image?.let {
+            Image(it, contentDescription = null, contentScale = ContentScale.Crop, alpha = 0.2f, modifier = Modifier.fillMaxSize())
+        }
         Column(
             Modifier.align(Alignment.Center).padding(12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            LoadingIndicator(Modifier.size(56.dp), color = Color.White)
+            LoadingIndicator(Modifier.size(56.dp))
             Text(
                 progress.label,
-                style = MaterialTheme.typography.labelLarge,
-                color = Color.White,
+                style = MaterialTheme.typography.labelLargeEmphasized,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             )
             val shown by animateFloatAsState(progress.fraction, MaterialTheme.motionScheme.defaultEffectsSpec(), label = "progress")
-            LinearWavyProgressIndicator(
-                progress = { shown },
-                color = Color.White,
-                trackColor = Color.White.copy(alpha = 0.3f),
-                modifier = Modifier.fillMaxWidth(0.8f),
-            )
+            LinearWavyProgressIndicator(progress = { shown }, modifier = Modifier.fillMaxWidth(0.8f))
         }
-        TextButton(onClick = onCancel, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 4.dp)) {
-            Text("Cancel", color = Color.White)
+        FilledTonalButton(onClick = onCancel, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp)) {
+            Text("Cancel")
         }
+    }
     }
 }
 
@@ -1268,14 +1377,21 @@ private fun EmptyLibrary(onPick: () -> Unit, modifier: Modifier = Modifier) {
             textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(24.dp))
-        Button(onClick = onPick, modifier = Modifier.height(56.dp)) {
-            Icon(painterResource(R.drawable.ic_add), contentDescription = null)
-            Spacer(Modifier.size(8.dp))
-            Text("Choose a photo", style = MaterialTheme.typography.titleMedium)
+        // Expressive medium button: height, padding, icon and label from the size tokens.
+        val size = ButtonDefaults.MediumContainerHeight
+        Button(
+            onClick = onPick,
+            modifier = Modifier.heightIn(min = size),
+            contentPadding = ButtonDefaults.contentPaddingFor(size),
+        ) {
+            Icon(painterResource(R.drawable.ic_add), contentDescription = null, modifier = Modifier.size(ButtonDefaults.iconSizeFor(size)))
+            Spacer(Modifier.size(ButtonDefaults.iconSpacingFor(size)))
+            Text("Choose a photo", style = ButtonDefaults.textStyleFor(size))
         }
     }
 }
 
+/** Filled card (surfaceContainerHighest, medium shape): the screen's one action while the model is missing. */
 @Composable
 private fun ModelCard(onInstall: () -> Unit) {
     Card(modifier = Modifier.fillMaxWidth()) {
@@ -1285,12 +1401,19 @@ private fun ModelCard(onInstall: () -> Unit) {
                 "Scenes are generated on this phone with Apple's SHARP model (about 1.3 GB). Copy the model " +
                     "bundle folder to the phone (USB file transfer, Drive or Files), then pick that folder.",
                 style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Text(
                 "Apple Machine Learning Research Model License: research use only.",
                 style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            FilledTonalButton(onClick = onInstall) { Text("Install model") }
+            Spacer(Modifier.height(4.dp))
+            Button(onClick = onInstall, modifier = Modifier.align(Alignment.End)) {
+                Icon(painterResource(R.drawable.ic_download), contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
+                Spacer(Modifier.size(ButtonDefaults.IconSpacing))
+                Text("Install model")
+            }
         }
     }
 }
@@ -1299,13 +1422,23 @@ private fun ModelCard(onInstall: () -> Unit) {
 @Composable
 private fun InstallCard(text: String, fraction: Float) {
     Card(modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Installing the model", style = MaterialTheme.typography.titleMedium)
-            LinearWavyProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
-            Text("$text (${(fraction * 100).toInt()}%)", style = MaterialTheme.typography.bodyMedium)
+            val shown by animateFloatAsState(fraction, MaterialTheme.motionScheme.defaultEffectsSpec(), label = "install")
+            LinearWavyProgressIndicator(progress = { shown }, modifier = Modifier.fillMaxWidth())
+            Text(
+                "$text (${(fraction * 100).toInt()}%)",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
         }
     }
 }
+
+/** MD3 corner tokens, as Dp so tile corners can spring between them. */
+internal val ShapeLarge = 16.dp
+internal val ShapeExtraLarge = 28.dp
 
 /** Settings (§6.5): plain, grouped, Android 16 style. */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
@@ -1333,143 +1466,131 @@ private fun SettingsScreen(
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
         uri?.let(onInstall)
     }
+    // A large flexible top app bar that collapses on scroll, as in the library (one family of
+    // bars across the app); the back button has its tooltip.
+    val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     Scaffold(
+        modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
         topBar = {
-            TopAppBar(
+            LargeFlexibleTopAppBar(
                 title = { Text("Settings") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) { Icon(painterResource(R.drawable.ic_arrow_back), contentDescription = "Back") }
-                },
+                navigationIcon = { BarAction(R.drawable.ic_arrow_back, "Back", onClick = onBack) },
+                scrollBehavior = scroll,
             )
         },
     ) { padding ->
+        Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
+        // Readable width on tablets and unfolded foldables (MD3: cap content at 840 dp).
         Column(
-            Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+            Modifier.widthIn(max = 840.dp).fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             GroupTitle("Wallpaper")
-            Group(
-                {
-                    OptionRow("Save battery while moving", "Draw moving frames at lower resolution. The still image stays sharp.", options.batterySaver) {
-                        onOptions(options.copy(batterySaver = it))
-                    }
-                },
-                {
-                    OptionRow("Ignore small hand movements", "The scene only moves once you tilt the phone a little more.", options.steadyHands) {
-                        onOptions(options.copy(steadyHands = it))
-                    }
-                },
-                {
-                    OptionRow("Reverse left-right motion", "Flip which way the scene moves when you tilt the phone sideways.", options.reverseX) {
-                        onOptions(options.copy(reverseX = it))
-                    }
-                },
-            )
-            Group(
-                {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Re-centring", style = MaterialTheme.typography.bodyLarge)
-                        Text(
-                            "How quickly the scene settles back to its centre wherever you hold the phone.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        val labels = listOf("Quick", "Normal", "Slow")
-                        androidx.compose.material3.SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                            labels.forEachIndexed { i, label ->
-                                SegmentedButton(
-                                    selected = options.recentre == i,
-                                    onClick = { onOptions(options.copy(recentre = i)) },
-                                    shape = androidx.compose.material3.SegmentedButtonDefaults.itemShape(i, labels.size),
-                                    label = { Text(label) },
-                                )
-                            }
+            SettingsGroup {
+                OptionRow(0, 3, "Save battery while moving", "Draw moving frames at lower resolution. The still image stays sharp.", options.batterySaver) {
+                    onOptions(options.copy(batterySaver = it))
+                }
+                OptionRow(1, 3, "Ignore small hand movements", "The scene only moves once you tilt the phone a little more.", options.steadyHands) {
+                    onOptions(options.copy(steadyHands = it))
+                }
+                OptionRow(2, 3, "Reverse left-right motion", "Flip which way the scene moves when you tilt the phone sideways.", options.reverseX) {
+                    onOptions(options.copy(reverseX = it))
+                }
+            }
+            SettingsGroup {
+                InfoItem(0, 1, "Re-centring") {
+                    Text("How quickly the scene settles back to its centre wherever you hold the phone.")
+                    Spacer(Modifier.height(12.dp))
+                    // A connected button group (MD3 Expressive's replacement for segmented buttons).
+                    val labels = listOf("Quick", "Normal", "Slow")
+                    val haptics = LocalHapticFeedback.current
+                    Row(
+                        Modifier.fillMaxWidth().semantics { contentDescription = "Re-centring speed" },
+                        horizontalArrangement = Arrangement.spacedBy(androidx.compose.material3.ButtonGroupDefaults.ConnectedSpaceBetween),
+                    ) {
+                        labels.forEachIndexed { i, label ->
+                            androidx.compose.material3.ToggleButton(
+                                checked = options.recentre == i,
+                                onCheckedChange = {
+                                    if (options.recentre != i) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                                    onOptions(options.copy(recentre = i))
+                                },
+                                shapes = when (i) {
+                                    0 -> androidx.compose.material3.ButtonGroupDefaults.connectedLeadingButtonShapes()
+                                    labels.lastIndex -> androidx.compose.material3.ButtonGroupDefaults.connectedTrailingButtonShapes()
+                                    else -> androidx.compose.material3.ButtonGroupDefaults.connectedMiddleButtonShapes()
+                                },
+                                modifier = Modifier.weight(1f).semantics { role = Role.RadioButton },
+                            ) { Text(label, maxLines = 1) }
                         }
                     }
-                },
-            )
-            Text(
-                "Changes apply the next time the wallpaper is shown.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 16.dp),
-            )
+                }
+            }
+            Footnote("Changes apply the next time the wallpaper is shown.")
             // Pilot: generation experiments (SHARP_IMPROVEMENTS.md), for A/B on new scenes.
             var lab by remember { mutableStateOf(Scenes.lab(context)) }
             fun setLab(next: Scenes.Lab) { lab = next; Scenes.setLab(context, next) }
             GroupTitle("Lab")
-            Group(
-                {
-                    OptionRow("Steadier depth", "Estimate depth twice, from the photo and its mirror image, and average (A2). Takes about 30 s longer.", lab.depthTta) {
-                        setLab(lab.copy(depthTta = it))
-                    }
-                },
-            )
-            Text(
-                "Experiments for new scenes. Create the same photo with a switch on and off to compare.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 16.dp),
-            )
+            SettingsGroup {
+                OptionRow(0, 1, "Steadier depth", "Estimate depth twice, from the photo and its mirror image, and average (A2). Takes about 30 s longer.", lab.depthTta) {
+                    setLab(lab.copy(depthTta = it))
+                }
+            }
+            Footnote("Experiments for new scenes. Create the same photo with a switch on and off to compare.")
             GroupTitle("Model")
-            Group(
-                {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Apple SHARP", style = MaterialTheme.typography.bodyLarge)
-                        when {
-                            installing != null -> {
-                                LinearWavyProgressIndicator(progress = { installing.second }, modifier = Modifier.fillMaxWidth())
-                                Text(installing.first, style = MaterialTheme.typography.bodySmall)
-                            }
-                            missing.isNotEmpty() -> Text("Not installed", style = MaterialTheme.typography.bodySmall)
-                            else -> Text("Installed. Runs on this phone's GPU.", style = MaterialTheme.typography.bodySmall)
+            SettingsGroup {
+                InfoItem(0, 1, "Apple SHARP") {
+                    when {
+                        installing != null -> {
+                            val shown by animateFloatAsState(installing.second, MaterialTheme.motionScheme.defaultEffectsSpec(), label = "install")
+                            Spacer(Modifier.height(4.dp))
+                            LinearWavyProgressIndicator(progress = { shown }, modifier = Modifier.fillMaxWidth())
+                            Spacer(Modifier.height(4.dp))
+                            Text(installing.first, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilledTonalButton(onClick = { folderPicker.launch(null) }, enabled = installing == null && !busy) {
-                                Text(if (missing.isEmpty()) "Reinstall model" else "Install model")
-                            }
-                            if (missing.isEmpty()) {
-                                TextButton(onClick = { confirmRemove = true }, enabled = installing == null && !busy) {
-                                    Text("Remove model")
-                                }
+                        missing.isNotEmpty() -> Text("Not installed")
+                        else -> Text("Installed. Runs on this phone's GPU.")
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilledTonalButton(onClick = { folderPicker.launch(null) }, enabled = installing == null && !busy) {
+                            Text(if (missing.isEmpty()) "Reinstall model" else "Install model")
+                        }
+                        if (missing.isEmpty()) {
+                            TextButton(onClick = { confirmRemove = true }, enabled = installing == null && !busy) {
+                                Text("Remove model")
                             }
                         }
                     }
-                },
-            )
+                }
+            }
             GroupTitle("About")
-            Group(
-                {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Spatial Wallpaper, research preview", style = MaterialTheme.typography.bodyLarge)
-                        if (version.isNotEmpty()) Text(version, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        TextButton(onClick = onShowIntro, contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) { Text("Show introduction") }
-                        Text(
-                            "Scenes are generated on this phone; nothing is uploaded.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                },
-                {
-                    Text(
-                        "Model: Apple SHARP, under the Apple Machine Learning Research Model License (research use only).",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                },
-                {
-                    Text(
-                        "Font: Google Sans Flex, under the SIL Open Font License 1.1.",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                },
-            )
+            SettingsGroup {
+                InfoItem(0, 4, "Spatial Wallpaper, research preview") {
+                    if (version.isNotEmpty()) Text(version)
+                    Text("Scenes are generated on this phone; nothing is uploaded.")
+                }
+                // A whole-row action rather than a zero-padding text button.
+                androidx.compose.material3.SegmentedListItem(
+                    onClick = onShowIntro,
+                    shapes = ListItemDefaults.segmentedShapes(1, 4),
+                    colors = ListItemDefaults.segmentedColors(),
+                ) { Text("Show introduction") }
+                InfoItem(2, 4, "Model") {
+                    Text("Apple SHARP, under the Apple Machine Learning Research Model License (research use only).")
+                }
+                InfoItem(3, 4, "Font") {
+                    Text("Google Sans Flex, under the SIL Open Font License 1.1.")
+                }
+            }
             Spacer(Modifier.height(24.dp))
+        }
         }
     }
     if (confirmRemove) {
         AlertDialog(
             onDismissRequest = { confirmRemove = false },
+            icon = { Icon(painterResource(R.drawable.ic_delete), contentDescription = null) },
             title = { Text("Remove the model?") },
             text = { Text("Frees about 1.3 GB. Your scenes and wallpapers keep working; creating new scenes needs the model again.") },
             confirmButton = { TextButton(onClick = { confirmRemove = false; onRemoveModel() }) { Text("Remove") } },
@@ -1478,6 +1599,7 @@ private fun SettingsScreen(
     }
 }
 
+/** A list subheader: title small in primary. */
 @Composable
 private fun GroupTitle(text: String) {
     Text(
@@ -1488,50 +1610,64 @@ private fun GroupTitle(text: String) {
     )
 }
 
-/** Items in one container: large outer corners, small inner ones, 2 dp gaps (Android 16 Settings). */
+/** A note under a group, in the supporting-text style. */
 @Composable
-private fun Group(vararg items: @Composable () -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        items.forEachIndexed { i, item ->
-            val top = if (i == 0) 24.dp else 4.dp
-            val bottom = if (i == items.lastIndex) 24.dp else 4.dp
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                shape = RoundedCornerShape(topStart = top, topEnd = top, bottomStart = bottom, bottomEnd = bottom),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Box(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) { item() }
-            }
-        }
-    }
+private fun Footnote(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(horizontal = 16.dp),
+    )
 }
 
+/**
+ * One group of MD3 Expressive segmented list items (Android 16 Settings): items in their own
+ * containers, the outer corners large and the inner ones small, the segmented gap between.
+ */
 @Composable
-private fun OptionRow(title: String, body: String, checked: Boolean, onChecked: (Boolean) -> Unit) {
+private fun SettingsGroup(content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap), content = content)
+}
+
+/** A segmented item that shows information (and may hold its own controls), not an action. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun InfoItem(index: Int, count: Int, title: String, supporting: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
+    androidx.compose.material3.SegmentedListItem(
+        shapes = ListItemDefaults.segmentedShapes(index, count),
+        colors = ListItemDefaults.segmentedColors(),
+        supportingContent = { Column(content = supporting) },
+    ) { Text(title) }
+}
+
+/**
+ * A switch setting: the whole segmented item toggles (TalkBack reads title, explanation and
+ * state together), with the switch as its trailing content.
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun OptionRow(index: Int, count: Int, title: String, body: String, checked: Boolean, onChecked: (Boolean) -> Unit) {
     val haptics = LocalHapticFeedback.current
-    // The whole row is one switch (TalkBack reads title, explanation and state together).
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .fillMaxWidth()
-            .toggleable(value = checked, role = Role.Switch, onValueChange = {
-                haptics.performHapticFeedback(if (it) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff)
-                onChecked(it)
-            }),
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
-            Text(body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Spacer(Modifier.size(12.dp))
-        Switch(
-            checked = checked,
-            onCheckedChange = null,
-            thumbContent = if (checked) {
-                { Icon(painterResource(R.drawable.ic_check), contentDescription = null, modifier = Modifier.size(16.dp)) }
-            } else null,
-        )
-    }
+    androidx.compose.material3.SegmentedListItem(
+        checked = checked,
+        onCheckedChange = {
+            haptics.performHapticFeedback(if (it) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff)
+            onChecked(it)
+        },
+        shapes = ListItemDefaults.segmentedShapes(index, count),
+        colors = ListItemDefaults.segmentedColors(),
+        supportingContent = { Text(body) },
+        trailingContent = {
+            Switch(
+                checked = checked,
+                onCheckedChange = null,
+                thumbContent = if (checked) {
+                    { Icon(painterResource(R.drawable.ic_check), contentDescription = null, modifier = Modifier.size(16.dp)) }
+                } else null,
+            )
+        },
+    ) { Text(title) }
 }
 
 /**

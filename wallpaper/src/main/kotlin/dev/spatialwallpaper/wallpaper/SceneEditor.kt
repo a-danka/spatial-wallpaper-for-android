@@ -25,6 +25,8 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -50,6 +52,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FloatingToolbarDefaults
 import androidx.compose.material3.HorizontalFloatingToolbar
 import androidx.compose.material3.Icon
@@ -482,7 +485,7 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
             showReady = false
         }
 
-        val corner = with(density) { (28.dp * (backProgress * 10f).coerceAtMost(1f)).toPx() }
+        val corner = with(density) { (ShapeExtraLarge * (backProgress * 10f).coerceAtMost(1f)).toPx() }
         Box(
             Modifier
                 .fillMaxSize()
@@ -619,31 +622,42 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
                 FrameView.HOME -> HomeScreenOverlay()
             }
 
-            // Top: scrim, back, overflow.
+            // Top: a scrim for the status bar's icons, and the top app bar's row (64 dp, 4 dp
+            // insets) with filled tonal controls (MD3 over imagery: they carry their own
+            // container, so they read over any photo, in the scene's own colours). A Row, not
+            // TopAppBar: its surface would swallow taps and drags meant for the photo.
             Box(
                 Modifier
                     .fillMaxWidth()
                     .height(140.dp)
-                    .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.45f), Color.Transparent))),
+                    .background(Brush.verticalGradient(listOf(MaterialTheme.colorScheme.scrim.copy(alpha = 0.32f), Color.Transparent))),
             )
             Row(
-                Modifier.statusBarsPadding().fillMaxWidth().padding(horizontal = 4.dp),
+                Modifier.statusBarsPadding().fillMaxWidth().height(64.dp).padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = { if (!saving) requestClose() }) {
-                    Icon(painterResource(R.drawable.ic_arrow_back), contentDescription = "Save and go back", tint = Color.White)
+                Tooltipped("Save and go back") {
+                    FilledTonalIconButton(onClick = { if (!saving) requestClose() }) {
+                        Icon(painterResource(R.drawable.ic_arrow_back), contentDescription = "Save and go back")
+                    }
                 }
                 Spacer(Modifier.weight(1f))
                 // Unsaved changes: leave without them (Back saves).
-                AnimatedVisibility(visible = changed && !saving, enter = fadeIn(), exit = fadeOut()) {
-                    TextButton(
-                        onClick = discard,
-                        colors = androidx.compose.material3.ButtonDefaults.textButtonColors(contentColor = Color.White),
-                    ) { Text("Discard changes") }
+                AnimatedVisibility(
+                    visible = changed && !saving,
+                    enter = fadeIn(MaterialTheme.motionScheme.defaultEffectsSpec()) +
+                        androidx.compose.animation.scaleIn(MaterialTheme.motionScheme.fastSpatialSpec(), initialScale = 0.8f),
+                    exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) +
+                        androidx.compose.animation.scaleOut(MaterialTheme.motionScheme.fastSpatialSpec(), targetScale = 0.8f),
+                ) {
+                    FilledTonalButton(onClick = discard) { Text("Discard changes") }
                 }
+                Spacer(Modifier.width(4.dp))
                 Box {
-                    IconButton(onClick = { menu = true }) {
-                        Icon(painterResource(R.drawable.ic_more_vert), contentDescription = "More", tint = Color.White)
+                    Tooltipped("More options") {
+                        FilledTonalIconButton(onClick = { menu = true }) {
+                            Icon(painterResource(R.drawable.ic_more_vert), contentDescription = "More options")
+                        }
                     }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                         DropdownMenuItem(
@@ -672,7 +686,7 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
                 exit = fadeOut(MaterialTheme.motionScheme.defaultEffectsSpec()),
                 modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 64.dp, start = 24.dp, end = 24.dp),
             ) {
-                Surface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.primaryContainer) {
+                Surface(shape = androidx.compose.foundation.shape.CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
                     Row(
                         Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -697,7 +711,7 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
                 exit = fadeOut(MaterialTheme.motionScheme.defaultEffectsSpec()),
                 modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 64.dp),
             ) {
-                Surface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.primaryContainer) {
+                Surface(shape = androidx.compose.foundation.shape.CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
                     Text(
                         "Your scene is ready",
                         style = MaterialTheme.typography.headlineSmallEmphasized,
@@ -721,15 +735,14 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
                     exit = slideOutVertically(MaterialTheme.motionScheme.fastSpatialSpec()) { it } +
                         fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()),
                 ) {
+                    // Opaque surfaceContainer (a colour role, so its content colour follows),
+                    // extra-large corners like a sheet, 24 dp padding on the 8 dp grid.
                     Surface(
-                        shape = RoundedCornerShape(28.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.95f),
-                        // Explicit: a translucent container matches no colour role, so the
-                        // derived content colour would fall back to black.
-                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        shape = RoundedCornerShape(ShapeExtraLarge),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             when (tool) {
                                 Tool.FOCUS -> FocusPanel()
                                 Tool.DEPTH -> DepthPanel()
@@ -762,16 +775,25 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
                         ToolButton("Frame", R.drawable.ic_frame, tool == Tool.FRAME, editable) { pick(Tool.FRAME) }
                     }
                     Spacer(Modifier.weight(1f))
+                    // Expressive medium button (56 dp): height, padding, icon and label from the size tokens.
+                    val buttonSize = androidx.compose.material3.ButtonDefaults.MediumContainerHeight
                     Button(
                         onClick = { chooseScreens = true },
                         enabled = !saving,
-                        modifier = Modifier.heightIn(min = 56.dp),
+                        modifier = Modifier.heightIn(min = buttonSize),
+                        contentPadding = androidx.compose.material3.ButtonDefaults.contentPaddingFor(buttonSize),
                     ) {
                         if (roomy) {
-                            Icon(painterResource(R.drawable.ic_wallpaper), contentDescription = null, modifier = Modifier.size(20.dp))
-                            Spacer(Modifier.width(8.dp))
+                            Icon(
+                                painterResource(R.drawable.ic_wallpaper), contentDescription = null,
+                                modifier = Modifier.size(androidx.compose.material3.ButtonDefaults.iconSizeFor(buttonSize)),
+                            )
+                            Spacer(Modifier.width(androidx.compose.material3.ButtonDefaults.iconSpacingFor(buttonSize)))
                         }
-                        Text("Set wallpaper", maxLines = 1, softWrap = false)
+                        Text(
+                            "Set wallpaper", maxLines = 1, softWrap = false,
+                            style = androidx.compose.material3.ButtonDefaults.textStyleFor(buttonSize),
+                        )
                     }
                 }
                 }
@@ -779,10 +801,10 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
 
             if (saving) {
                 Box(
-                    Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f)).pointerInput(Unit) { detectTapGestures { } },
+                    Modifier.fillMaxSize().background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.5f)).pointerInput(Unit) { detectTapGestures { } },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Surface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                    Surface(shape = RoundedCornerShape(ShapeExtraLarge), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
                         Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                             LoadingIndicator(Modifier.size(56.dp))
                             Spacer(Modifier.height(12.dp))
@@ -801,24 +823,23 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Screens.entries.forEach { target ->
-                            Surface(
-                                onClick = {
-                                    chooseScreens = false
-                                    setAsWallpaper(target)
-                                },
-                                shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Row(
-                                    Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
+                            // One-line list items, each in its own large-shape container.
+                            androidx.compose.material3.ListItem(
+                                headlineContent = { Text(target.label) },
+                                leadingContent = {
                                     Icon(painterResource(target.icon), contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                    Spacer(Modifier.width(16.dp))
-                                    Text(target.label, style = MaterialTheme.typography.bodyLarge)
-                                }
-                            }
+                                },
+                                colors = androidx.compose.material3.ListItemDefaults.colors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(ShapeLarge))
+                                    .clickable(role = androidx.compose.ui.semantics.Role.Button) {
+                                        chooseScreens = false
+                                        setAsWallpaper(target)
+                                    },
+                            )
                         }
                     }
                 },
@@ -831,6 +852,7 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
             val inUse = scene == Scenes.chosenScene(activity) || scene == Scenes.chosenScene(activity, lock = true)
             AlertDialog(
                 onDismissRequest = { confirmDelete = false },
+                icon = { Icon(painterResource(if (inUse) R.drawable.ic_wallpaper else R.drawable.ic_delete), contentDescription = null) },
                 title = { Text(if (inUse) "This scene is your wallpaper" else "Delete this scene?") },
                 text = {
                     Text(
@@ -856,13 +878,15 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
     @Composable
     private fun ToolButton(label: String, icon: Int, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
         // Icon only: the open panel's title names the tool, and a label would squeeze "Set wallpaper".
-        ToggleButton(
-            checked = selected,
-            onCheckedChange = { onClick() },
-            enabled = enabled,
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp),
-        ) {
-            Icon(painterResource(icon), contentDescription = label, modifier = Modifier.size(22.dp))
+        Tooltipped(label, above = true) {
+            ToggleButton(
+                checked = selected,
+                onCheckedChange = { onClick() },
+                enabled = enabled,
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp),
+            ) {
+                Icon(painterResource(icon), contentDescription = label, modifier = Modifier.size(24.dp))
+            }
         }
     }
 
@@ -873,11 +897,12 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
         Text(
             "Tap the photo to choose what stays still as you tilt. Nearer and farther things move around it.",
             style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilledTonalButton(onClick = ::focusOnSubject, enabled = !focusing) {
-                Icon(painterResource(R.drawable.ic_subject), contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
+                Icon(painterResource(R.drawable.ic_subject), contentDescription = null, modifier = Modifier.size(androidx.compose.material3.ButtonDefaults.IconSize))
+                Spacer(Modifier.width(androidx.compose.material3.ButtonDefaults.IconSpacing))
                 Text("Subject")
             }
             TextButton(onClick = { afterFocusOrFrame(settings.copy(focus = null)) }, enabled = !focusing) { Text("Reset") }
@@ -903,6 +928,7 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
         Text(
             "How much you tilt the phone to see the scene's full movement. Try it by tilting now.",
             style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Slider(
             value = position,
@@ -920,9 +946,11 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
             Text("More tilt", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
             Text("Less tilt", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        if (abs(settings.fullTilt - Scenes.DEFAULT_FULL_TILT) > 0.01f) {
-            TextButton(onClick = { update(settings.copy(fullTilt = Scenes.DEFAULT_FULL_TILT)) }) { Text("Reset") }
-        }
+        // Always laid out (disabled at the default), so the panel keeps its height while dragging.
+        TextButton(
+            onClick = { update(settings.copy(fullTilt = Scenes.DEFAULT_FULL_TILT)) },
+            enabled = abs(settings.fullTilt - Scenes.DEFAULT_FULL_TILT) > 0.01f,
+        ) { Text("Reset") }
     }
 
     @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -961,9 +989,12 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.weight(1f),
             )
-            if (!measuring && auto != null && abs(auto - value) > 0.01f) {
-                TextButton(onClick = { update(settings.copy(intensity = auto)) }) { Text("Use it") }
-            }
+            // Always laid out (disabled at the suggested value or while measuring), so the
+            // panel keeps its height while dragging.
+            TextButton(
+                onClick = { auto?.let { update(settings.copy(intensity = it)) } },
+                enabled = !measuring && auto != null && abs(auto - value) > 0.01f,
+            ) { Text("Use it") }
         }
     }
 
@@ -976,6 +1007,7 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
             if (sx > 0.5f || sy > 0.5f) "Drag the photo to choose what the screen shows, clear of the clock or your apps."
             else "This photo fills the screen exactly, so there's nothing to move.",
             style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         // Which screen to compose for: the lock screen (its clock is large when there are no
         // notifications) or the home screen.

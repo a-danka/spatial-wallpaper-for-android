@@ -22,8 +22,19 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import android.view.WindowInsetsController
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.res.painterResource
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -84,10 +95,30 @@ fun FramingScreen(photo: File, onCreate: (frameX: Float, frameY: Float) -> Unit,
     val loaded by produceState<Pair<ImageBitmap, Size>?>(null, photo) {
         value = withContext(Dispatchers.IO) { runCatching { loadUpright(photo) }.getOrNull() }
     }
+    // A dark scheme from the photo (as the editor that follows themes from its scene): the
+    // stage stays dark like a media viewer, but every colour is a role. The wallpaper's
+    // dynamic dark scheme until the photo's is ready.
+    val darkBase = remember { dynamicDarkColorScheme(context) }
+    val photoScheme by produceState<ColorScheme?>(null, loaded) {
+        val image = loaded?.first ?: return@produceState
+        value = withContext(Dispatchers.Default) { runCatching { sceneColorScheme(image.asAndroidBitmap(), true, darkBase) }.getOrNull() }
+    }
+    // Light status and navigation bar icons over the dark stage, the library's back after.
+    val activity = context as? androidx.activity.ComponentActivity
+    DisposableEffect(Unit) {
+        val controller = activity?.window?.insetsController
+        val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+        val before = controller?.systemBarsAppearance ?: 0
+        controller?.setSystemBarsAppearance(0, mask)
+        onDispose { controller?.setSystemBarsAppearance(before and mask, mask) }
+    }
     var offset by remember { mutableStateOf(Offset.Zero) }  // window centre - photo centre, source px
     val scope = rememberCoroutineScope()
 
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
+    SpatialTheme(sceneScheme = photoScheme ?: darkBase) {
+    val colors = MaterialTheme.colorScheme
+    val centreSpec = MaterialTheme.motionScheme.defaultSpatialSpec<Offset>()
+    Box(Modifier.fillMaxSize().background(colors.surfaceContainerLowest)) {
         val pair = loaded
         if (pair == null) {
             LoadingIndicator(Modifier.align(Alignment.Center).size(72.dp))
@@ -137,7 +168,7 @@ fun FramingScreen(photo: File, onCreate: (frameX: Float, frameY: Float) -> Unit,
                         val window = Path().apply {
                             addRoundRect(androidx.compose.ui.geometry.RoundRect(left, top, left + w, top + h, corner))
                         }
-                        clipPath(window, ClipOp.Difference) { drawRect(Color.Black.copy(alpha = 0.6f)) }
+                        clipPath(window, ClipOp.Difference) { drawRect(colors.scrim.copy(alpha = 0.6f)) }
                         drawRoundRect(outline, Offset(left, top), Size(w, h), corner, style = Stroke(3.dp.toPx()))
                     }
                 }
@@ -146,7 +177,7 @@ fun FramingScreen(photo: File, onCreate: (frameX: Float, frameY: Float) -> Unit,
                 if (slackOf(source, aspect).let { it.width > 1f || it.height > 1f }) "Drag to choose what your wallpaper shows"
                 else "This photo fills the screen",
                 style = MaterialTheme.typography.titleMediumEmphasized,
-                color = Color.White,
+                color = colors.onSurface,
                 modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 16.dp),
             )
         }
@@ -155,28 +186,36 @@ fun FramingScreen(photo: File, onCreate: (frameX: Float, frameY: Float) -> Unit,
             verticalArrangement = Arrangement.spacedBy(8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            // The step's one primary action: an expressive medium button (56 dp) from the size tokens.
+            val size = ButtonDefaults.MediumContainerHeight
             Button(
                 onClick = {
                     haptics.performHapticFeedback(HapticFeedbackType.Confirm)
                     onCreate(offset.x, offset.y)
                 },
                 enabled = loaded != null,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
-            ) { Text("Create scene") }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = onCancel) { Text("Cancel", color = Color.White) }
-                TextButton(
+                modifier = Modifier.fillMaxWidth().heightIn(min = size),
+                contentPadding = ButtonDefaults.contentPaddingFor(size),
+            ) {
+                Icon(painterResource(R.drawable.ic_add), contentDescription = null, modifier = Modifier.size(ButtonDefaults.iconSizeFor(size)))
+                Spacer(Modifier.width(ButtonDefaults.iconSpacingFor(size)))
+                Text("Create scene", style = ButtonDefaults.textStyleFor(size))
+            }
+            // Secondary pair: Cancel (text) and Centre (tonal, with its own disabled colours).
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onCancel) { Text("Cancel") }
+                FilledTonalButton(
                     onClick = {
                         scope.launch {
-                            val anim = Animatable(Offset.Zero, Offset.VectorConverter)
-                            anim.snapTo(offset)
-                            anim.animateTo(Offset.Zero) { offset = value }
+                            val anim = Animatable(offset, Offset.VectorConverter)
+                            anim.animateTo(Offset.Zero, centreSpec) { offset = value }
                         }
                     },
                     enabled = offset != Offset.Zero,
-                ) { Text("Centre", color = if (offset != Offset.Zero) Color.White else Color.White.copy(alpha = 0.4f)) }
+                ) { Text("Centre") }
             }
         }
+    }
     }
 }
 
