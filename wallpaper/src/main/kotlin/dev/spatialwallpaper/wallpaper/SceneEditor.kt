@@ -11,6 +11,8 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.BackHandler
@@ -1032,9 +1034,12 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
     }
 
     /**
-     * The lock screen's large clock (shown when there are no notifications): the date at the
-     * top left, the hours and minutes on two lines below it. Approximate geometry (the large
-     * clock wasn't measured on the device, unlike [LockClock]).
+     * The lock screen's large clock (shown when there are no notifications), measured on the
+     * Pixel 9's keyguard (1080 x 2424 px, 2026-11-14): the hours and minutes as two rows of
+     * digits in fixed-width cells (ink y 721-1116 and 1137-1532, cells centred at x 435 and
+     * 690, a digit 395 px tall), and the date centred below them (the date-and-weather row,
+     * y 1496-1622). Drawn on a canvas so the digits' ink, not the font's line box, lands on
+     * the measured rows.
      */
     @Composable
     private fun LargeLockClock(color: Color) {
@@ -1052,24 +1057,52 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
         val date = java.text.SimpleDateFormat(
             android.text.format.DateFormat.getBestDateTimePattern(locale, "MMMdEEE"), locale,
         ).format(java.util.Date(now))
-        val font = clockFont()
-        androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
-            val w = maxWidth
-            val h = maxHeight
-            val d = LocalDensity.current
-            Text(
-                date, color = color, fontFamily = font, maxLines = 1,
-                fontSize = with(d) { (w * 0.0405f).toSp() },
-                modifier = Modifier.offset(x = w * (82f / 1080f), y = h * 0.105f),
-            )
-            Text(
-                "$hours\n$minutes", color = color, fontFamily = font, maxLines = 2,
-                fontSize = with(d) { (w * 0.40f).toSp() },
-                lineHeight = with(d) { (w * 0.37f).toSp() },
-                // The large clock is centred across the screen.
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                modifier = Modifier.fillMaxWidth().offset(y = h * 0.135f),
-            )
+        val paint = remember {
+            android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                typeface = context.resources.getFont(R.font.google_sans_flex)
+                // Lighter than the small clock's 500 (it read as bold at this size), and the
+                // display optical size: its digit shapes match the measured ones best (a "1"
+                // 0.34 as wide as tall, against 0.31 at the default size).
+                fontVariationSettings = "'opsz' 144, 'wght' 400, 'wdth' 100, 'ROND' 100"
+                textAlign = android.graphics.Paint.Align.CENTER
+            }
+        }
+        androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+            val sw = size.width
+            val sh = size.height
+            paint.color = color.toArgb()
+            // Digits: scaled so a "0" (with its round overshoot, as measured) is the row's height.
+            val ink = android.graphics.Rect()
+            paint.textSize = 100f
+            paint.getTextBounds("0", 0, 1, ink)
+            paint.textSize = 100f * BIG_CLOCK_DIGIT * sw / ink.height()
+            paint.getTextBounds("0", 0, 1, ink)
+            drawIntoCanvas { canvas ->
+                for ((top, digits) in listOf(BIG_CLOCK_HOURS_TOP to hours, BIG_CLOCK_MINUTES_TOP to minutes)) {
+                    val baseline = top * sh - ink.top
+                    // Each digit centred on its measured cell, natural width; two wide digits
+                    // (this font's "0" is wider than Pixel's clock face) are pushed apart to
+                    // keep the measured gap instead of touching.
+                    val pair = digits.take(2).map { it.toString() }
+                    val boxes = pair.map { d -> android.graphics.Rect().also { paint.getTextBounds(d, 0, 1, it) } }
+                    val centres = FloatArray(pair.size) { BIG_CLOCK_CELLS[it] * sw }
+                    if (pair.size == 2) {
+                        val gap = (centres[1] - boxes[1].width() / 2f) - (centres[0] + boxes[0].width() / 2f)
+                        val short = BIG_CLOCK_MIN_GAP * sw - gap
+                        if (short > 0f) { centres[0] -= short / 2f; centres[1] += short / 2f }
+                    }
+                    pair.forEachIndexed { k, d ->
+                        // Align.CENTER centres the advance; shift so the ink is centred instead.
+                        val inkCentre = (boxes[k].left + boxes[k].right) / 2f - paint.measureText(d) / 2f
+                        canvas.nativeCanvas.drawText(d, centres[k] - inkCentre, baseline, paint)
+                    }
+                }
+                // The date, centred on the measured date-and-weather row.
+                paint.textSize = BIG_CLOCK_DATE_SIZE * sw
+                val metrics = paint.fontMetrics
+                val baseline = BIG_CLOCK_DATE_CENTRE * sh - (metrics.ascent + metrics.descent) / 2f
+                canvas.nativeCanvas.drawText(date, 0.5f * sw, baseline, paint)
+            }
         }
     }
 
@@ -1199,3 +1232,12 @@ fun loadPhoto(context: Context, scene: File, longest: Int = 512): Bitmap? {
         }
     }.getOrNull()
 }
+
+// The lock screen's large clock on the Pixel 9 (fractions of the 1080 x 2424 screen; LargeLockClock).
+private const val BIG_CLOCK_HOURS_TOP = 721f / 2424f
+private const val BIG_CLOCK_MINUTES_TOP = 1137f / 2424f
+private const val BIG_CLOCK_DIGIT = 395f / 1080f  // a digit's ink height, of the width
+private const val BIG_CLOCK_MIN_GAP = 12f / 1080f  // the measured ink gap between a row's two digits
+private val BIG_CLOCK_CELLS = floatArrayOf(435.5f / 1080f, 690.5f / 1080f)  // digit cell centres
+private const val BIG_CLOCK_DATE_CENTRE = 1559f / 2424f
+private const val BIG_CLOCK_DATE_SIZE = 0.0405f  // of the width, as the small clock's date
