@@ -28,6 +28,8 @@ object ScenePly {
     private const val SH_C0 = 0.28209479177387814f
 
     /** Writes `scene` to `out` (closed afterwards); `progress` gets 0..1. Returns the splat count. Blocking. */
+    // Lint HalfFloat: a false positive. Half.toFloat decodes the stored fp16 bits correctly.
+    @android.annotation.SuppressLint("HalfFloat")
     fun export(scene: File, out: OutputStream, progress: (Float) -> Unit = {}): Int {
         RandomAccessFile(scene, "r").use { raf ->
             val buf = raf.channel.map(FileChannel.MapMode.READ_ONLY, 0, raf.length()).order(ByteOrder.LITTLE_ENDIAN)

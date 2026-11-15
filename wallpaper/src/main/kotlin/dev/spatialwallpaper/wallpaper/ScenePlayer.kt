@@ -460,6 +460,9 @@ class ScenePlayer(private val context: Context, private val tag: String) : Senso
     }
 
     companion object {
+        // Lint StaticFieldLeak: not a leak in practice. The editor sets it while shown and
+        // clears it when paused and when disposed (SceneEditor.setShown / dispose).
+        @android.annotation.SuppressLint("StaticFieldLeak")
         @Volatile private var exclusive: ScenePlayer? = null
 
         /** At most 30 motion frames per second (just under 1/30 s, for vsync jitter). */

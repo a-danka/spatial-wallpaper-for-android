@@ -151,6 +151,8 @@ private const val GRID = 768f
  * every splat composited "over" in file order (back to front) into the cell its centre
  * projects to. Coarse, but enough for WallpaperColors.fromBitmap (Material You).
  */
+// Lint HalfFloat: a false positive. Half.toFloat decodes the stored fp16 bits correctly.
+@android.annotation.SuppressLint("HalfFloat")
 fun sceneThumbnail(
     file: File,
     scene: SceneGeometry,
@@ -201,6 +203,8 @@ fun sceneThumbnail(
  * of it, opacity >= 0.3, and their 20th-percentile depth, so the front surface wins
  * over what's behind it. Null if nothing is there.
  */
+// Lint HalfFloat: a false positive. Half.toFloat decodes the stored fp16 bits correctly.
+@android.annotation.SuppressLint("HalfFloat")
 fun depthAt(file: File, scene: SceneGeometry, u: Float, v: Float): Float? {
     val px = u * scene.width
     val py = v * scene.height

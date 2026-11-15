@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.os.Process
@@ -92,27 +93,33 @@ class SceneGenerationService : Service() {
         )
         // Android 16's segmented progress (a Live Update where allowed): one segment per
         // stage, the same plain-language stages and forward-only progress as the app.
+        // Android 15 (the app's minimum) gets a plain progress bar: these APIs crash there.
         var progress: Progress? = null
         fun notification(text: String): Notification {
             val p = progress.advance(text).also { progress = it }
             val percent = (p.fraction * 100).toInt().coerceIn(0, 100)
-            val style = Notification.ProgressStyle()
-                .setStyledByProgress(true)
-                .setProgressSegments(STAGES.map { Notification.ProgressStyle.Segment(it) })
-                .setProgressPoints(STAGES.runningFold(0) { a, b -> a + b }.drop(1).dropLast(1).map { Notification.ProgressStyle.Point(it) })
-                .setProgress(percent)
-            return Notification.Builder(this, CHANNEL)
+            val builder = Notification.Builder(this, CHANNEL)
                 .setContentTitle(p.label)
                 .setContentText("Creating your spatial scene")
                 .setSmallIcon(R.drawable.ic_wallpaper)
-                .setStyle(style)
-                .setShortCriticalText("$percent%")
-                .setRequestPromotedOngoing(true)
                 .setContentIntent(open)
                 .addAction(Notification.Action.Builder(null, "Cancel", cancel).build())
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
-                .build()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
+                builder.setStyle(
+                    Notification.ProgressStyle()
+                        .setStyledByProgress(true)
+                        .setProgressSegments(STAGES.map { Notification.ProgressStyle.Segment(it) })
+                        .setProgressPoints(STAGES.runningFold(0) { a, b -> a + b }.drop(1).dropLast(1).map { Notification.ProgressStyle.Point(it) })
+                        .setProgress(percent),
+                ).setShortCriticalText("$percent%")
+                // Promoted (Live Update) notifications came in Android 16 QPR1 (API 36.1).
+                if (Build.VERSION.SDK_INT_FULL >= Build.VERSION_CODES_FULL.BAKLAVA_1) builder.setRequestPromotedOngoing(true)
+            } else {
+                builder.setProgress(100, percent, false)
+            }
+            return builder.build()
         }
         startForeground(ID, notification("Starting"), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING)
         if (running) return START_NOT_STICKY  // one photo at a time

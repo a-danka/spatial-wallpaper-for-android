@@ -533,7 +533,7 @@ private fun Welcome(
     onInstall: (Uri) -> Unit,
     onDone: () -> Unit,
 ) {
-    var page by remember { mutableStateOf(0) }
+    var page by remember { androidx.compose.runtime.mutableIntStateOf(0) }
     BackHandler(enabled = page == 1) { page = 0 }
     val spatial = MaterialTheme.motionScheme.defaultSpatialSpec<androidx.compose.ui.unit.IntOffset>()
     val effects = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
@@ -708,7 +708,7 @@ private fun WelcomeModel(
                         contentColor = if (ready) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                     ) {
                         Row(
-                            Modifier.height(28.dp).padding(horizontal = 12.dp),
+                            Modifier.heightIn(min = 28.dp).padding(horizontal = 12.dp),  // grows with large text
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
@@ -1207,7 +1207,7 @@ private fun SceneTile(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    modifier = Modifier.height(28.dp).padding(start = 8.dp, end = 12.dp),
+                    modifier = Modifier.heightIn(min = 28.dp).padding(start = 8.dp, end = 12.dp),  // grows with large text
                 ) {
                     Icon(painterResource(if (isHome) R.drawable.ic_home else R.drawable.ic_lock), contentDescription = null, modifier = Modifier.size(16.dp))
                     Text(it, style = MaterialTheme.typography.labelLargeEmphasized)

@@ -86,6 +86,8 @@ fun packScene(g: FloatArray, photo: Photo, out: File): PackedScene {
         .putInt(1)  // linear sRGB primaries
         .putFloat(covScale)
     buf.position(64)
+    // Lint HalfFloat: a false positive. The fp16 bit pattern is wanted here, masked to 16 bits.
+    @android.annotation.SuppressLint("HalfFloat")
     fun half(v: Float): Int = Half.toHalf(v).toInt() and 0xFFFF
     fun pair(lo: Float, hi: Float): Int = half(lo) or (half(hi) shl 16)
     for (k in kept - 1 downTo 0) {

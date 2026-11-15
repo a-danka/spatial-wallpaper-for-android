@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.hardware.SensorManager
+import android.os.Build
 import android.os.PowerManager
 import android.service.wallpaper.WallpaperService
 import android.util.Log
@@ -36,6 +37,7 @@ class SpatialWallpaperService : WallpaperService() {
      * from [Engine.onApplyWallpaper] (see [sceneDescription]): the system keeps one per
      * instance (home, lock, its recent-wallpapers list) and passes it back here.
      */
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.BAKLAVA)
     override fun onCreateEngine(description: WallpaperDescription): Engine {
         val scene = description.content?.getString(KEY_SCENE)?.let(::File)?.takeIf { it.isFile }
         EventLog.add(this, "engine created with description id=${description.id} scene=${scene?.name}")
@@ -168,6 +170,7 @@ class SpatialWallpaperService : WallpaperService() {
         override fun onComputeColors(): WallpaperColors? = colors
 
         /** API 36+: the preview is about to be applied to `which` (home and/or lock). */
+        @androidx.annotation.RequiresApi(Build.VERSION_CODES.BAKLAVA)
         override fun onApplyWallpaper(which: Int): WallpaperDescription? {
             val context = this@SpatialWallpaperService
             // What this preview shows is what gets applied: the app's pending choice; else
@@ -226,6 +229,7 @@ class SpatialWallpaperService : WallpaperService() {
      * What the system keeps for a wallpaper instance showing `scene`: its id, a title and
      * the scene's date for the system's wallpaper UI, and the scene's file as content.
      */
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.BAKLAVA)
     private fun sceneDescription(scene: File): WallpaperDescription {
         val date = java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM).format(java.util.Date(scene.lastModified()))
         return WallpaperDescription.Builder()

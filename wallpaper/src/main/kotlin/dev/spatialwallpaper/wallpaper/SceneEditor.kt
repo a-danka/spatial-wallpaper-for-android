@@ -130,7 +130,7 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
     private var focusing by mutableStateOf(false)  // a focus being looked up
     private var message by mutableStateOf<String?>(null)
     private var measureId = 0
-    private var focusPulse by mutableStateOf(0)  // a new focus: light up what stays still
+    private var focusPulse by androidx.compose.runtime.mutableIntStateOf(0)  // a new focus: light up what stays still
 
     // The live view: whether its surface shows a frame yet, and its last frame, which
     // covers it on returning to the app (a SurfaceView is black until it draws again).
@@ -399,7 +399,7 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
         // Predictive back (§4): the editor shrinks with the gesture (scale 1 to 0.9, corners
         // to 28 dp), on the photo rather than the live view; releasing saves and closes, and
         // the library tile takes the photo back.
-        var backProgress by remember { mutableStateOf(0f) }
+        var backProgress by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
         var closing by remember { mutableStateOf(false) }
         val requestClose = {
             closing = true
@@ -635,7 +635,7 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
                     .background(Brush.verticalGradient(listOf(MaterialTheme.colorScheme.scrim.copy(alpha = 0.32f), Color.Transparent))),
             )
             Row(
-                Modifier.statusBarsPadding().fillMaxWidth().height(64.dp).padding(horizontal = 4.dp),
+                Modifier.statusBarsPadding().fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Tooltipped("Save and go back") {
@@ -1051,15 +1051,16 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
             }
         }
         val is24 = android.text.format.DateFormat.is24HourFormat(context)
-        val locale = java.util.Locale.getDefault()
+        val locale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
         val hours = java.text.SimpleDateFormat(if (is24) "HH" else "hh", locale).format(java.util.Date(now))
         val minutes = java.text.SimpleDateFormat("mm", locale).format(java.util.Date(now))
         val date = java.text.SimpleDateFormat(
             android.text.format.DateFormat.getBestDateTimePattern(locale, "MMMdEEE"), locale,
         ).format(java.util.Date(now))
-        val paint = remember {
+        val resources = androidx.compose.ui.platform.LocalResources.current
+        val paint = remember(resources) {
             android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                typeface = context.resources.getFont(R.font.google_sans_flex)
+                typeface = resources.getFont(R.font.google_sans_flex)
                 // Lighter than the small clock's 500 (it read as bold at this size), and the
                 // display optical size: its digit shapes match the measured ones best (a "1"
                 // 0.34 as wide as tall, against 0.31 at the default size).
@@ -1117,9 +1118,9 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
             val w = maxWidth
             val h = maxHeight
             val d = LocalDensity.current
+            val locale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
             val date = java.text.SimpleDateFormat(
-                android.text.format.DateFormat.getBestDateTimePattern(java.util.Locale.getDefault(), "EEEEMMMd"),
-                java.util.Locale.getDefault(),
+                android.text.format.DateFormat.getBestDateTimePattern(locale, "EEEEMMMd"), locale,
             ).format(java.util.Date())
             Text(
                 date, color = Color.White, fontFamily = font, maxLines = 1,
@@ -1185,7 +1186,7 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
             }
         }
         val is24 = android.text.format.DateFormat.is24HourFormat(context)
-        val locale = java.util.Locale.getDefault()
+        val locale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
         val time = java.text.SimpleDateFormat(if (is24) "HH:mm" else "h:mm", locale).format(java.util.Date(now))
         val date = java.text.SimpleDateFormat(
             android.text.format.DateFormat.getBestDateTimePattern(locale, "MMMdEEE"), locale,

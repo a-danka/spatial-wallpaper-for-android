@@ -97,6 +97,8 @@ object SubjectFocus {
         }
     }
 
+    // Lint HalfFloat: a false positive. Half.toFloat decodes the stored fp16 bits correctly.
+    @android.annotation.SuppressLint("HalfFloat")
     private fun depthInMask(file: File, scene: SceneGeometry, mask: Mask): Float? {
         val depths = ArrayList<Float>()
         RandomAccessFile(file, "r").use { raf ->
