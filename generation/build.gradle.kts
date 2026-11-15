@@ -16,4 +16,5 @@ android {
 dependencies {
     api(libs.litert)
     implementation(libs.litert.gpu)
+    testImplementation("junit:junit:4.13.2")
 }

@@ -107,9 +107,14 @@ fun loadPhoto(file: File, focalPxOverride: Float? = null): Photo {
  * size change is taken as a resize, where scaling by this image's own diagonal is right:
  * a centre crop that keeps the aspect cannot be told from a resize.
  */
-internal fun cropAwareDiagonal(exif: ExifInterface?, width: Int, height: Int): Double? {
-    val ow = exif?.getAttributeInt(ExifInterface.TAG_PIXEL_X_DIMENSION, 0) ?: 0
-    val oh = exif?.getAttributeInt(ExifInterface.TAG_PIXEL_Y_DIMENSION, 0) ?: 0
+internal fun cropAwareDiagonal(exif: ExifInterface?, width: Int, height: Int): Double? = cropAwareDiagonal(
+    exif?.getAttributeInt(ExifInterface.TAG_PIXEL_X_DIMENSION, 0) ?: 0,
+    exif?.getAttributeInt(ExifInterface.TAG_PIXEL_Y_DIMENSION, 0) ?: 0,
+    width, height,
+)
+
+/** [cropAwareDiagonal] from the EXIF size (`ow` x `oh`, 0 if absent): pure, for unit tests. */
+internal fun cropAwareDiagonal(ow: Int, oh: Int, width: Int, height: Int): Double? {
     if (ow <= 0 || oh <= 0 || width > ow || height > oh) return null
     val aspectChange = (width.toDouble() / height) / (ow.toDouble() / oh)
     if (kotlin.math.abs(aspectChange - 1.0) < 0.01) return null

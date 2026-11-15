@@ -44,4 +44,5 @@ dependencies {
     implementation(libs.profileinstaller)
     implementation(libs.material.components)
     implementation(libs.mlkit.subject.segmentation)
+    testImplementation("junit:junit:4.13.2")
 }
