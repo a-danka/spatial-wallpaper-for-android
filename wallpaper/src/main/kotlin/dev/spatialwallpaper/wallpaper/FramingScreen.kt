@@ -92,8 +92,13 @@ fun FramingScreen(photo: File, onCreate: (frameX: Float, frameY: Float) -> Unit,
         minOf(b.width(), b.height()).toFloat() / maxOf(b.width(), b.height())
     }
     // The photo upright, about screen-sized, and its upright size in source pixels.
-    val loaded by produceState<Pair<ImageBitmap, Size>?>(null, photo) {
-        value = withContext(Dispatchers.IO) { runCatching { loadUpright(photo) }.getOrNull() }
+    val loading by produceState<Result<Pair<ImageBitmap, Size>>?>(null, photo) {
+        value = withContext(Dispatchers.IO) { runCatching { loadUpright(photo) } }
+    }
+    val loaded = loading?.getOrNull()
+    val failed = loading?.isFailure == true
+    LaunchedEffect(loading) {
+        loading?.exceptionOrNull()?.let { EventLog.add(context, "framing: couldn't open ${photo.name} (${photo.length()} bytes): $it") }
     }
     // A dark scheme from the photo (as the editor that follows themes from its scene): the
     // stage stays dark like a media viewer, but every colour is a role. The wallpaper's
@@ -120,7 +125,22 @@ fun FramingScreen(photo: File, onCreate: (frameX: Float, frameY: Float) -> Unit,
     val centreSpec = MaterialTheme.motionScheme.defaultSpatialSpec<Offset>()
     Box(Modifier.fillMaxSize().background(colors.surfaceContainerLowest)) {
         val pair = loaded
-        if (pair == null) {
+        if (pair == null && failed) {
+            // Not a spinner forever: the photo couldn't be opened.
+            Column(
+                Modifier.align(Alignment.Center).padding(32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("Couldn't open this photo", style = MaterialTheme.typography.titleLargeEmphasized, color = colors.onSurface)
+                Text(
+                    "If it's only in the cloud, open it in Google Photos once to download it, then try again.",
+                    style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                )
+                Button(onClick = onCancel) { Text("Back") }
+            }
+        } else if (pair == null) {
             LoadingIndicator(Modifier.align(Alignment.Center).size(72.dp))
         } else {
             val (image, source) = pair
@@ -240,4 +260,34 @@ private fun loadUpright(photo: File): Pair<ImageBitmap, Size> {
     }
     if (bitmap.hasGainmap()) bitmap.gainmap = null
     return bitmap.asImageBitmap() to source
+}
+
+/**
+ * While a picked photo is copied: a photo only in the cloud downloads first, which can
+ * take a while. The framing screen's dark stage, a loading indicator, and Cancel.
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun FetchingPhoto(onCancel: () -> Unit) {
+    BackHandler(onBack = onCancel)
+    val context = LocalContext.current
+    SpatialTheme(sceneScheme = remember { dynamicDarkColorScheme(context) }) {
+        val colors = MaterialTheme.colorScheme
+        Box(Modifier.fillMaxSize().background(colors.surfaceContainerLowest)) {
+            Column(
+                Modifier.align(Alignment.Center).padding(32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                LoadingIndicator(Modifier.size(72.dp))
+                Text("Getting your photo", style = MaterialTheme.typography.titleLargeEmphasized, color = colors.onSurface)
+                Text(
+                    "Photos stored only in the cloud download first.",
+                    style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                )
+                TextButton(onClick = onCancel) { Text("Cancel") }
+            }
+        }
+    }
 }

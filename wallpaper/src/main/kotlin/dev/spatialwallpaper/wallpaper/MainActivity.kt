@@ -247,6 +247,7 @@ class MainActivity : ComponentActivity() {
                         onInstall = ::installModel,
                         onDone = { Scenes.setOnboarded(this); onboarded = true },
                     )
+                    fetching -> FetchingPhoto(onCancel = ::cancelFetch)
                     framing != null -> FramingScreen(
                         photo = framing!!,
                         onCreate = { x, y -> framing?.let { generateFrom(it, x, y) }; framing = null },
@@ -448,29 +449,62 @@ class MainActivity : ComponentActivity() {
         if (progress == null && Scenes.missingStages(this).isEmpty()) SceneGenerationService.prewarm(this)
     }
 
+    private var fetching by mutableStateOf(false)  // a picked photo is being copied (FetchingPhoto)
+    private var fetchToken = 0  // a cancelled or superseded copy is dropped when it finishes
+
     private fun startGeneration(uri: Uri) {
         warmUp()  // also for a photo shared from another app
         cancelRequested = false
         lastMessage = null
+        val token = ++fetchToken
+        // A photo only in the cloud (e.g. old ones in Google Photos) downloads while it is
+        // copied, which can take a while: say so instead of showing nothing.
+        fetching = true
         thread {
             // A private copy with its EXIF (orientation, focal length) intact.
-            val ext = when (contentResolver.getType(uri)) {
+            val type = runCatching { contentResolver.getType(uri) }.getOrNull()
+            val ext = when (type) {
                 "image/heic", "image/heif" -> "heic"
                 "image/png" -> "png"
                 else -> "jpg"
             }
             val photo = File(Scenes.photosDir(this), "photo-${System.currentTimeMillis()}.$ext")
-            val copied = runCatching {
+            val copy = runCatching {
                 contentResolver.openInputStream(uri)!!.use { input -> photo.outputStream().use { input.copyTo(it) } }
-            }.isSuccess
+            }
+            // A cloud download that failed part-way can still "copy" without an error, leaving
+            // an empty or cut-off file that the frame selector then couldn't open (it waited
+            // forever). Check it decodes before going on.
+            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            if (copy.isSuccess) runCatching { android.graphics.BitmapFactory.decodeFile(photo.path, bounds) }
+            val usable = copy.isSuccess && photo.length() > 0 && bounds.outWidth > 0 && bounds.outHeight > 0
+            if (!usable) {
+                EventLog.add(
+                    this, "app: picked photo unusable (type $type, ${photo.length()} bytes, " +
+                        "decoded ${bounds.outWidth}x${bounds.outHeight}, ${copy.exceptionOrNull()})",
+                )
+                photo.delete()
+            }
             runOnUiThread {
-                if (!copied) {
-                    lastMessage = "Couldn't read that photo."
+                if (token != fetchToken) {  // cancelled meanwhile
+                    photo.delete()
+                    return@runOnUiThread
+                }
+                fetching = false
+                if (!usable) {
+                    lastMessage = "Couldn't open that photo. If it's only in the cloud, open it in Google Photos once to download it, then try again."
+                    SceneGenerationService.release(this)
                     return@runOnUiThread
                 }
                 framing = photo  // choose what the wallpaper shows, then create
             }
         }
+    }
+
+    private fun cancelFetch() {
+        fetchToken++
+        fetching = false
+        SceneGenerationService.release(this)
     }
 
     /** Starts generating from the app's copy of a photo (framed: offset from its centre, source px). */
