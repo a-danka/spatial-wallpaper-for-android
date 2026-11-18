@@ -322,18 +322,14 @@ object Scenes {
     }
 
     /**
-     * Generation experiments from SHARP_IMPROVEMENTS.md (pilot branch), switched in
-     * Settings > Lab and read when a scene is created.
+     * "Steadier depth" (SHARP_IMPROVEMENTS.md A2, PLAN.md section 8): average SHARP's depth with
+     * the mirrored photo's, a second depth pass of about 21 s. On by default since
+     * 2026-11-18 (the user preferred its scenes); Settings > Creating scenes turns it off.
      */
-    data class Lab(
-        /** A2: average SHARP's depth with the mirrored photo's (a second depth pass). */
-        val depthTta: Boolean = false,
-    )
+    fun steadierDepth(context: Context): Boolean = prefs(context).getBoolean("steadier_depth", true)
 
-    fun lab(context: Context): Lab = Lab(depthTta = prefs(context).getBoolean("lab_depth_tta", false))
-
-    fun setLab(context: Context, lab: Lab) {
-        prefs(context).edit().putBoolean("lab_depth_tta", lab.depthTta).commit()
+    fun setSteadierDepth(context: Context, on: Boolean) {
+        prefs(context).edit().putBoolean("steadier_depth", on).remove("lab_depth_tta").commit()
     }
 
     fun setOptions(context: Context, options: Options) {

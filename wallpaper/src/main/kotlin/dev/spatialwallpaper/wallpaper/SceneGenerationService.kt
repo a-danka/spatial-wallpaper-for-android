@@ -153,9 +153,9 @@ class SceneGenerationService : Service() {
                 val sharp = obtainGenerator()
                 sharp.status = status
                 sharp.cancelled = { cancelRequested }
-                sharp.depthTta = Scenes.lab(this).depthTta
+                sharp.depthTta = Scenes.steadierDepth(this)
                 val result = sharp.generate(loadPhoto(photo), full)
-                // Lab numbers that outlive logcat (the pilot's reviews need them).
+                // Numbers that outlive logcat.
                 result.optJSONObject("seconds")?.let { s ->
                     if (s.has("depth_tta")) EventLog.add(
                         this, "depth TTA on ${photo.name}: pass %.1f s, mean change %.2f%%, >5%% on %.1f%% px, total %.1f s".format(
