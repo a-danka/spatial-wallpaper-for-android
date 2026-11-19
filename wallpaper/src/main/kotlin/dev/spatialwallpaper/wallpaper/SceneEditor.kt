@@ -853,7 +853,6 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
                         Screens.entries.forEach { target ->
                             // One-line list items, each in its own large-shape container.
                             androidx.compose.material3.ListItem(
-                                headlineContent = { Text(target.label) },
                                 leadingContent = {
                                     Icon(painterResource(target.icon), contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                 },
@@ -867,7 +866,7 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
                                         chooseScreens = false
                                         setAsWallpaper(target)
                                     },
-                            )
+                            ) { Text(target.label) }
                         }
                     }
                 },
@@ -958,14 +957,16 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        // Stateful slider (Material 3 1.5); follows the settings when they change elsewhere (Reset).
+        val state = remember { androidx.compose.material3.SliderState(position, steps = 7) }
+        LaunchedEffect(position) { if (abs(state.value - position) > 1e-4f) state.value = position }
         Slider(
-            value = position,
+            state = state,
             onValueChange = { p ->
                 val tilt = range.endInclusive - p * (range.endInclusive - range.start)
                 if (abs(tilt - settings.fullTilt) > 0.02f) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
                 update(settings.copy(fullTilt = tilt))
             },
-            steps = 7,
             modifier = Modifier.semantics {
                 contentDescription = "Tilt needed for full motion: ${Math.toDegrees(settings.fullTilt.toDouble()).toInt()} degrees"
             },
@@ -990,14 +991,14 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
             Text("Depth", style = MaterialTheme.typography.titleMediumEmphasized, modifier = Modifier.weight(1f))
             Text("${(value * 100).toInt()}%", style = MaterialTheme.typography.titleLargeEmphasized, color = MaterialTheme.colorScheme.primary)
         }
+        val state = remember { androidx.compose.material3.SliderState(value, 14, Scenes.INTENSITY_RANGE) }
+        LaunchedEffect(value) { if (abs(state.value - value) > 1e-4f) state.value = value }  // Auto, Reset
         Slider(
-            value = value,
+            state = state,
             onValueChange = { v ->
                 if (abs(v - settings.intensity) > 0.01f) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
                 update(settings.copy(intensity = v))
             },
-            valueRange = Scenes.INTENSITY_RANGE,
-            steps = 14,
         )
         Row(
             verticalAlignment = Alignment.CenterVertically,
