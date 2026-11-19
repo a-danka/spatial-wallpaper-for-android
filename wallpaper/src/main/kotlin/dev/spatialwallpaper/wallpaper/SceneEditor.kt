@@ -172,6 +172,22 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
         }
     }
 
+    // The live view's frame at the start of a back gesture: the gesture shrinks this exact
+    // picture (the photo at rest made a tilted view jump), and it then fades into the photo.
+    private var gestureFrame by mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null)
+
+    /** Copies the frame on screen (asynchronously, full resolution) into [gestureFrame]. */
+    private fun captureGestureFrame() {
+        val view = surfaceView ?: return
+        if (!liveDrawn || view.width <= 0 || !view.holder.surface.isValid) return
+        val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+        runCatching {
+            android.view.PixelCopy.request(view, bitmap, { result ->
+                if (result == android.view.PixelCopy.SUCCESS) gestureFrame = bitmap.asImageBitmap()
+            }, android.os.Handler(android.os.Looper.getMainLooper()))
+        }
+    }
+
     /** True if Focus, Depth or Frame changed since the scene was last saved. */
     private val changed get() = needsRefit(settings, saved)
 
@@ -397,8 +413,11 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
         }
 
         // Predictive back (§4): the editor shrinks with the gesture (scale 1 to 0.9, corners
-        // to 28 dp), on the photo rather than the live view; releasing saves and closes, and
-        // the library tile takes the photo back.
+        // to 28 dp), on a copy of the live view's frame rather than the view itself (a
+        // SurfaceView doesn't follow the scale and clip). The copy is the picture exactly as
+        // it was, tilted or not, and stays through closing (the library fades in over it):
+        // the photo at rest in its place made a tilted view jump, and a fade into the photo
+        // showed as a morph. Releasing saves and closes.
         var backProgress by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
         var closing by remember { mutableStateOf(false) }
         val requestClose = {
@@ -411,11 +430,13 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
             onClose()
         }
         PredictiveBackHandler(enabled = !saving && tool == null) { events ->
+            gestureFrame = null
+            captureGestureFrame()
             try {
                 events.collect { backProgress = it.progress }
                 requestClose()
             } catch (e: kotlin.coroutines.cancellation.CancellationException) {
-                backProgress = 0f
+                backProgress = 0f  // the copy fades back into the live view
                 throw e
             }
         }
@@ -518,14 +539,19 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
                 onRelease = { if (surfaceView === it) surfaceView = null },
                 modifier = Modifier.fillMaxSize(),
             )
+            // The first frame or two of a back gesture, until the copy of the frame arrives:
+            // the live view itself stays uncovered (the scale is still about 1).
+            val copyPending = backProgress > 0f && !closing && gestureFrame == null && liveDrawn
             Box(
                 Modifier
                     .fillMaxSize()
-                    .graphicsLayer { alpha = if (liveShown) photoAlpha.value else 1f }
+                    .graphicsLayer { alpha = if (copyPending) 0f else if (liveShown) photoAlpha.value else 1f }
                     .background(Color.Black),
             ) {
                 when {
-                    closing || backProgress > 0f || photoCover -> backdrop()
+                    closing || backProgress > 0f || photoCover -> gestureFrame?.let {
+                        androidx.compose.foundation.Image(it, contentDescription = null, contentScale = androidx.compose.ui.layout.ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                    } ?: backdrop()  // no copy of the live view (it hadn't drawn yet): the photo at rest
                     else -> lastFrame?.let {
                         androidx.compose.foundation.Image(it, contentDescription = null, contentScale = androidx.compose.ui.layout.ContentScale.Crop, modifier = Modifier.fillMaxSize())
                     }
