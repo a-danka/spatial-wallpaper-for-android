@@ -1,0 +1,57 @@
+Spatial Wallpaper
+Copyright 2026 adanka
+
+Licensed under the Apache License, Version 2.0 (see LICENSE). This applies to the
+code and documentation in this repository. The third-party material below keeps
+its own terms.
+
+
+Apple SHARP model (not included)
+--------------------------------
+The app runs Apple's SHARP model (https://github.com/apple/ml-sharp). Its weights
+are NOT part of this repository or the app. You download them from Apple and
+convert them yourself with tools/convert.
+
+    Apple Machine Learning Research Model is licensed under the Apple Machine
+    Learning Research Model License Agreement.
+
+The weights, and the converted model bundles that tools/convert produces from them,
+are under that agreement (https://github.com/apple/ml-sharp/blob/main/LICENSE_MODEL):
+research use only, not commercial, and redistribution only with the agreement and
+the notice above. The converted bundles are Model Derivatives: tools/convert
+modifies the model (split into stages, the ViT rewritten in 4D form, format
+conversion to LiteRT, optionally fp16 weights).
+
+This project is not affiliated with or endorsed by Apple.
+
+
+Apple ml-sharp code
+-------------------
+tools/convert imports ml-sharp, which you install separately; it is not copied
+here. Parts of this repository follow ml-sharp's code closely:
+
+- tools/convert/spconv (pipeline.py, stages.py, vit4d.py): the model split into
+  stages, and DINOv2's ViT rewritten for the LiteRT GPU delegate;
+- generation/.../ImagePrep.kt: the input resize and the focal-length rule;
+- the compose stage that tools/convert exports, and the unprojection.
+
+ml-sharp's code is Copyright (C) 2025 Apple Inc., under the Apple Sample Code
+License (https://github.com/apple/ml-sharp/blob/main/LICENSE), which grants no
+patent rights.
+
+
+Google Sans Flex
+----------------
+wallpaper/src/main/res/font/google_sans_flex.ttf is Copyright 2015 The Google Sans
+Flex Authors (https://github.com/googlefonts/googlesans-flex), under the SIL Open
+Font License 1.1. The licence is bundled in
+wallpaper/src/main/assets/licenses/google_sans_flex_OFL.txt.
+
+
+Libraries (fetched by Gradle, not included)
+-------------------------------------------
+- LiteRT (com.google.ai.edge.litert): Apache License 2.0.
+- AndroidX and Jetpack Compose, including Material 3: Apache License 2.0.
+- Material Components for Android: Apache License 2.0.
+- ML Kit Subject Segmentation (Google Play services): the ML Kit Terms of Service,
+  https://developers.google.com/ml-kit/terms.

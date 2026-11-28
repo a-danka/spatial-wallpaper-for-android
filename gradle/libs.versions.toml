@@ -7,7 +7,7 @@ ndk = "29.0.14206865"
 cmake = "3.31.6"
 composeBom = "2026.09.00"
 # Material 3 Expressive (LoadingIndicator, ButtonGroup, expressive motion) is only in
-# 1.5; the BOM's stable 1.4.0 lacks it. Pinned release candidate (2026-11-04) over the BOM.
+# 1.5; the BOM's 1.4.0 lacks it. Stable 1.5.0 (2026-11-18), pinned over the BOM.
 material3 = "1.5.0"
 # Only for its Material Color Utilities (content-based schemes from a scene's photo).
 materialComponents = "1.13.0"

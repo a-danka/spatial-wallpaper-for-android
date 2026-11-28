@@ -29,13 +29,14 @@ GPU-driven changes, all checked against ml-sharp with `check-split`:
 LiteRT's converter has no Windows wheels, so use WSL (Ubuntu 24.04).
 
 ```bash
-git clone --depth 1 https://github.com/apple/ml-sharp.git /mnt/e/Git/_ext/ml-sharp   # already done on this PC
+# From the folder that holds this repository: ml-sharp goes next to it, in _ext/.
+git clone --depth 1 https://github.com/apple/ml-sharp.git _ext/ml-sharp
 sudo apt install python3.12-venv
-bash /mnt/e/Git/pixel_spatial_live_wallpaper/tools/convert/setup_wsl.sh
+bash pixel_spatial_live_wallpaper/tools/convert/setup_wsl.sh   # or pass the ml-sharp path
 source ~/venvs/spconv/bin/activate
 ```
 
-WSL gets half the host RAM by default, about 7.5 GB on this PC, and `verify` needs about 9.5 GB at its peak. This PC now has `memory=12GB` under `[wsl2]` in `%UserProfile%\.wslconfig`. `verify` runs each LiteRT stage in its own process because the decoders alone peak at 5–7 GB on the CPU backend.
+WSL gets half the host RAM by default, and `verify` needs about 9.5 GB at its peak: on a 16 GB PC, set `memory=12GB` under `[wsl2]` in `%UserProfile%\.wslconfig`. `verify` runs each LiteRT stage in its own process because the decoders alone peak at 5–7 GB on the CPU backend.
 
 ## Use
 

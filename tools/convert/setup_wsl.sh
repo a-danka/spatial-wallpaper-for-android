@@ -7,7 +7,8 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-ML_SHARP="${1:-/mnt/e/Git/_ext/ml-sharp}"
+# Default: an ml-sharp checkout next to this repository (../_ext/ml-sharp), as the bench scripts expect.
+ML_SHARP="${1:-$(cd "$HERE/../../.." && pwd)/_ext/ml-sharp}"
 VENV="${SPCONV_VENV:-$HOME/venvs/spconv}"
 
 python3 -m venv "$VENV"
