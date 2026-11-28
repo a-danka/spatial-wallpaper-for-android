@@ -1,4 +1,4 @@
-# Spatial Wallpaper
+# Spatial Wallpaper for Android
 
 An Android live wallpaper that turns one of your photos into a 3D scene. Tilt the phone and the scene moves with real depth: nearer things shift against farther ones, as if you were looking through a window.
 
