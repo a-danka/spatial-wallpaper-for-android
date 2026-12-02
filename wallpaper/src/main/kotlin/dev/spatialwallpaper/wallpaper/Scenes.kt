@@ -57,9 +57,13 @@ object Scenes {
         return p.getString(KEY_LOCK, null)?.let(::File)?.takeIf { it.isFile } ?: home
     }
 
-    /** What the system's live-wallpaper preview shows: a pending choice, else the wallpaper. */
-    fun previewScene(context: Context, described: File? = null): File =
-        pending(context) ?: described ?: wallpaperScene(context)
+    /**
+     * What the system's live-wallpaper preview shows: a pending choice, else the instance's
+     * described scene, else the wallpaper of the screen it previews (`lock`: the lock
+     * screen's, which falls back to the home one).
+     */
+    fun previewScene(context: Context, described: File? = null, lock: Boolean = false): File =
+        pending(context) ?: described ?: wallpaperScene(context, lock)
 
     fun setPending(context: Context, scene: File) {
         prefs(context).edit()

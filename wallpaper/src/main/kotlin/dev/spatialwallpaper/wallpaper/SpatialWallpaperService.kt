@@ -57,12 +57,23 @@ class SpatialWallpaperService : WallpaperService() {
         // adb shell setprop log.tag.SpatialWallpaper VERBOSE (read once per engine)
         private val verbose = Log.isLoggable(TAG, Log.VERBOSE)
 
-        /** The system preview shows a pending choice; the real wallpaper the committed one. */
+        /**
+         * The system preview shows a pending choice; the real wallpaper the committed one.
+         * A preview without either (Settings showing the current lock screen, whose
+         * description can come without a scene) shows the lock screen's scene when it
+         * previews the lock screen, or when this app is only the lock screen's wallpaper:
+         * the home choice there is empty or stale, and the demo scene showed instead.
+         */
         private fun chosenScene(): File = if (isPreview) {
-            Scenes.previewScene(this@SpatialWallpaperService, described)
+            Scenes.previewScene(this@SpatialWallpaperService, described, lock = isLockOnly() || !isHomeOurs())
         } else {
             Scenes.wallpaperScene(this@SpatialWallpaperService, lock = isLockOnly())
         }
+
+        /** The home screen's wallpaper is this app. */
+        private fun isHomeOurs(): Boolean =
+            WallpaperManager.getInstance(this@SpatialWallpaperService).getWallpaperInfo(WallpaperManager.FLAG_SYSTEM)
+                ?.component == android.content.ComponentName(this@SpatialWallpaperService, SpatialWallpaperService::class.java)
 
         /** This engine draws the lock screen only (home has its own wallpaper or engine). */
         private fun isLockOnly(): Boolean {
@@ -85,7 +96,11 @@ class SpatialWallpaperService : WallpaperService() {
                 addAction(Intent.ACTION_USER_PRESENT)
             })
             event("created (flags $wallpaperFlags${if (isPreview) ", preview" else ""})")
-            player.setScene(chosenScene(), null)
+            val scene = chosenScene()
+            if (isPreview) {
+                EventLog.add(this@SpatialWallpaperService, "preview engine: flags $wallpaperFlags, described ${described?.name}, shows ${scene.name}")
+            }
+            player.setScene(scene, null)
         }
 
         /** Switches to the app's chosen scene if it changed (or was refitted) meanwhile. */
