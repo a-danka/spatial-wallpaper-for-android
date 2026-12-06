@@ -37,7 +37,7 @@ The 3D scene is made **on the phone**, from a single photo, with Apple's [SHARP]
    ./gradlew :wallpaper:assembleRelease
    ```
 
-   The release build is signed with the debug key, for sideloading. Use your own signing config before distributing an APK.
+   Without a release key, the release build is signed with the debug key: fine on your own phone, not for sharing (updates must be signed with the same key, and the debug key is per machine). To sign with your own key, add `release.storeFile`, `release.storePassword`, `release.keyAlias` and `release.keyPassword` to `local.properties` (git-ignored; see [`wallpaper/build.gradle.kts`](wallpaper/build.gradle.kts)).
 
 3. **Install the app and the model**, either:
    - over adb: `tools/app/install_models.sh` installs the APK and pushes the bundle; or

@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -19,10 +21,32 @@ android {
         ndk { abiFilters += "arm64-v8a" }
     }
 
+    // Release signing from local.properties (git-ignored), so the key and its passwords
+    // never enter the repository:
+    //   release.storeFile=C:/Users/<you>/keys/spatial-wallpaper.jks
+    //   release.storePassword=...
+    //   release.keyAlias=release
+    //   release.keyPassword=...
+    // Without them, release builds are signed with the debug key (fine for your own phone,
+    // not for sharing: see README).
+    val local = Properties().apply {
+        val f = rootProject.file("local.properties")
+        if (f.isFile) f.reader().use { load(it) }
+    }
+    val releaseStore = local.getProperty("release.storeFile")?.let(::file)?.takeIf { it.isFile }
+    signingConfigs {
+        if (releaseStore != null) create("release") {
+            storeFile = releaseStore
+            storePassword = local.getProperty("release.storePassword")
+            keyAlias = local.getProperty("release.keyAlias", "release")
+            keyPassword = local.getProperty("release.keyPassword") ?: local.getProperty("release.storePassword")
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
 }
