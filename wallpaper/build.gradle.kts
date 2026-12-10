@@ -33,7 +33,8 @@ android {
         val f = rootProject.file("local.properties")
         if (f.isFile) f.reader().use { load(it) }
     }
-    val releaseStore = local.getProperty("release.storeFile")?.let(::file)?.takeIf { it.isFile }
+    // -PdebugKey: sign with the debug key anyway, to update a phone that has a debug-signed install.
+    val releaseStore = local.getProperty("release.storeFile")?.let(::file)?.takeIf { it.isFile && !project.hasProperty("debugKey") }
     signingConfigs {
         if (releaseStore != null) create("release") {
             storeFile = releaseStore
