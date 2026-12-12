@@ -129,7 +129,24 @@ class SpatialWallpaperService : WallpaperService() {
         private val keyguard = getSystemService(KeyguardManager::class.java)
         private val power = getSystemService(PowerManager::class.java)
         private val lockEvents = object : BroadcastReceiver() {
-            override fun onReceive(context: Context, intent: Intent) = updateShown("${intent.action?.substringAfterLast('.')}")
+            override fun onReceive(context: Context, intent: Intent) {
+                if (intent.action == Intent.ACTION_SCREEN_OFF) shuffle()
+                updateShown("${intent.action?.substringAfterLast('.')}")
+            }
+        }
+
+        /**
+         * Scene shuffle (SceneShuffle), when the screen turns off: the engine that draws the
+         * lock screen moves on to the next scene and draws it now, unseen, so the lock
+         * screen shows it as soon as the screen comes back on. The renderer is freed again
+         * a few seconds later, as after any redraw while hidden.
+         */
+        private fun shuffle() {
+            if (isPreview || wallpaperFlags and WallpaperManager.FLAG_LOCK == 0) return
+            val scene = runCatching { Scenes.shuffleIfDue(this@SpatialWallpaperService, homeToo = !isLockOnly()) }
+                .onFailure { Log.e(TAG, "shuffle failed", it) }.getOrNull() ?: return
+            event("shuffled to ${scene.name}")
+            followChosenScene()
         }
 
         private fun updateShown(reason: String) {

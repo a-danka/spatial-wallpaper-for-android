@@ -158,6 +158,8 @@ class MainActivity : ComponentActivity() {
     private var options by mutableStateOf(Scenes.Options())
     private var onboarded by mutableStateOf(true)
     private var showSettings by mutableStateOf(false)
+    private var showShufflePicker by mutableStateOf(false)  // Settings > Shuffle scenes > Scenes
+    private var shuffleExcluded by mutableStateOf<Set<String>>(emptySet())  // base names
     private var editor by mutableStateOf<SceneEditor?>(null)  // the open scene
 
     private fun open(scene: File, reveal: Boolean = false) {
@@ -253,9 +255,21 @@ class MainActivity : ComponentActivity() {
                         onCreate = { x, y -> framing?.let { generateFrom(it, x, y) }; framing = null },
                         onCancel = { framing?.delete(); framing = null; SceneGenerationService.release(this) },
                     )
+                    showSettings && showShufflePicker -> ShufflePicker(
+                        scenes = scenes,
+                        current = current,
+                        currentLock = currentLock,
+                        privateScenes = privateScenes,
+                        excluded = shuffleExcluded,
+                        onExcluded = { Scenes.setShuffleExcluded(this, it); shuffleExcluded = it },
+                        onBack = { showShufflePicker = false },
+                    )
                     showSettings -> SettingsScreen(
                         options = options,
                         onOptions = { Scenes.setOptions(this, it); options = it },
+                        shuffled = scenes.count { Scenes.baseName(it) !in shuffleExcluded },
+                        sceneCount = scenes.size,
+                        onPickShuffle = { showShufflePicker = true },
                         missing = missing,
                         installing = installing,
                         busy = progress != null,
@@ -429,6 +443,7 @@ class MainActivity : ComponentActivity() {
     private fun refresh() {
         scenes = Scenes.library(this)
         privateScenes = Scenes.privateScenes(this)
+        shuffleExcluded = Scenes.shuffleExcluded(this)
         // Badges show what Android actually uses: the user may have set another wallpaper
         // (e.g. a photo for home) since choosing a scene here.
         val wm = android.app.WallpaperManager.getInstance(this)
@@ -1480,6 +1495,9 @@ internal val ShapeExtraLarge = 28.dp
 private fun SettingsScreen(
     options: Scenes.Options,
     onOptions: (Scenes.Options) -> Unit,
+    shuffled: Int,
+    sceneCount: Int,
+    onPickShuffle: () -> Unit,
     missing: List<String>,
     installing: Pair<String, Float>?,
     busy: Boolean,
@@ -1535,29 +1553,36 @@ private fun SettingsScreen(
                 InfoItem(0, 1, "Re-centring") {
                     Text("How quickly the scene settles back to its centre wherever you hold the phone.")
                     Spacer(Modifier.height(12.dp))
-                    // A connected button group (MD3 Expressive's replacement for segmented buttons).
-                    val labels = listOf("Quick", "Normal", "Slow")
-                    val haptics = LocalHapticFeedback.current
-                    Row(
-                        Modifier.fillMaxWidth().semantics { contentDescription = "Re-centring speed" },
-                        horizontalArrangement = Arrangement.spacedBy(androidx.compose.material3.ButtonGroupDefaults.ConnectedSpaceBetween),
-                    ) {
-                        labels.forEachIndexed { i, label ->
-                            androidx.compose.material3.ToggleButton(
-                                checked = options.recentre == i,
-                                onCheckedChange = {
-                                    if (options.recentre != i) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                                    onOptions(options.copy(recentre = i))
-                                },
-                                shapes = when (i) {
-                                    0 -> androidx.compose.material3.ButtonGroupDefaults.connectedLeadingButtonShapes()
-                                    labels.lastIndex -> androidx.compose.material3.ButtonGroupDefaults.connectedTrailingButtonShapes()
-                                    else -> androidx.compose.material3.ButtonGroupDefaults.connectedMiddleButtonShapes()
-                                },
-                                modifier = Modifier.weight(1f).semantics { role = Role.RadioButton },
-                            ) { Text(label, maxLines = 1) }
-                        }
+                    ChoiceButtons(listOf("Quick", "Normal", "Slow"), options.recentre, "Re-centring speed") {
+                        onOptions(options.copy(recentre = it))
                     }
+                }
+            }
+            SettingsGroup {
+                val shuffling = options.shuffle != SceneShuffle.OFF
+                InfoItem(0, if (shuffling) 2 else 1, "Shuffle scenes") {
+                    Text("Show another of your scenes on the lock screen: each time you lock the phone, every hour or every day.")
+                    Spacer(Modifier.height(12.dp))
+                    ChoiceButtons(listOf("Off", "Each lock", "Hourly", "Daily"), options.shuffle, "Shuffle scenes") {
+                        onOptions(options.copy(shuffle = it))
+                    }
+                }
+                if (shuffling) {
+                    androidx.compose.material3.SegmentedListItem(
+                        onClick = onPickShuffle,
+                        shapes = ListItemDefaults.segmentedShapes(1, 2),
+                        colors = ListItemDefaults.segmentedColors(),
+                        supportingContent = {
+                            Text(
+                                when {
+                                    shuffled < 2 -> "Pick at least 2 scenes to shuffle"
+                                    shuffled == sceneCount -> "All $sceneCount scenes"
+                                    else -> "$shuffled of $sceneCount scenes"
+                                },
+                            )
+                        },
+                        trailingContent = { Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null) },
+                    ) { Text("Scenes to shuffle") }
                 }
             }
             Footnote("Changes apply the next time the wallpaper is shown.")
@@ -1629,6 +1654,114 @@ private fun SettingsScreen(
             confirmButton = { TextButton(onClick = { confirmRemove = false; onRemoveModel() }) { Text("Remove") } },
             dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text("Cancel") } },
         )
+    }
+}
+
+/**
+ * Settings > Shuffle scenes > Scenes to shuffle: the library's tiles, all in selection mode;
+ * a tap puts a scene in or out of the shuffle. Saved at once, like the other settings.
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun ShufflePicker(
+    scenes: List<File>,
+    current: File?,
+    currentLock: File?,
+    privateScenes: Set<String>,
+    excluded: Set<String>,
+    onExcluded: (Set<String>) -> Unit,
+    onBack: () -> Unit,
+) {
+    BackHandler(onBack = onBack)
+    val haptics = LocalHapticFeedback.current
+    val names = scenes.map(Scenes::baseName)
+    val shuffled = names.count { it !in excluded }
+    val all = shuffled == names.size
+    val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    Scaffold(
+        modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
+        topBar = {
+            LargeFlexibleTopAppBar(
+                title = { Text("Scenes to shuffle") },
+                subtitle = { Text(if (shuffled == 1) "1 scene" else "$shuffled scenes") },
+                navigationIcon = { BarAction(R.drawable.ic_arrow_back, "Back", onClick = onBack) },
+                actions = {
+                    if (scenes.isNotEmpty()) {
+                        if (all) BarAction(R.drawable.ic_close, "Clear selection") { onExcluded(names.toSet()) }
+                        else BarAction(R.drawable.ic_select_all, "Select all") { onExcluded(excluded - names.toSet()) }
+                    }
+                },
+                scrollBehavior = scroll,
+            )
+        },
+    ) { padding ->
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(minSize = 150.dp),
+            contentPadding = PaddingValues(
+                start = 16.dp, end = 16.dp,
+                top = padding.calculateTopPadding() + 8.dp,
+                bottom = padding.calculateBottomPadding() + 24.dp,
+            ),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Text(
+                    if (scenes.isEmpty()) "No scenes yet. Scenes you create join the shuffle by themselves."
+                    else if (shuffled < 2) "Pick at least 2 scenes. They take turns on the lock screen; new scenes join by themselves."
+                    else "The scenes you pick take turns on the lock screen. New scenes join by themselves.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 8.dp),
+                )
+            }
+            items(scenes, key = { it.path to it.lastModified() }) { scene ->
+                val name = Scenes.baseName(scene)
+                val toggle = {
+                    haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                    onExcluded(if (name in excluded) excluded - name else excluded + name)
+                }
+                SceneTile(
+                    scene, isHome = scene == current, isLock = scene == currentLock,
+                    selecting = true, selected = name !in excluded,
+                    opening = false,
+                    private = Scenes.isPrivate(scene, privateScenes),
+                    onOpen = toggle,
+                    onLongPress = toggle,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * One choice from a few, as a connected button group (MD3 Expressive's replacement for
+ * segmented buttons), each button read as a radio button.
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun ChoiceButtons(labels: List<String>, chosen: Int, description: String, onChoose: (Int) -> Unit) {
+    val haptics = LocalHapticFeedback.current
+    Row(
+        Modifier.fillMaxWidth().semantics { contentDescription = description },
+        horizontalArrangement = Arrangement.spacedBy(androidx.compose.material3.ButtonGroupDefaults.ConnectedSpaceBetween),
+    ) {
+        labels.forEachIndexed { i, label ->
+            androidx.compose.material3.ToggleButton(
+                checked = chosen == i,
+                onCheckedChange = {
+                    if (chosen != i) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                    onChoose(i)
+                },
+                shapes = when (i) {
+                    0 -> androidx.compose.material3.ButtonGroupDefaults.connectedLeadingButtonShapes()
+                    labels.lastIndex -> androidx.compose.material3.ButtonGroupDefaults.connectedTrailingButtonShapes()
+                    else -> androidx.compose.material3.ButtonGroupDefaults.connectedMiddleButtonShapes()
+                },
+                modifier = Modifier.weight(1f).semantics { role = Role.RadioButton },
+            ) { Text(label, maxLines = 1) }
+        }
     }
 }
 

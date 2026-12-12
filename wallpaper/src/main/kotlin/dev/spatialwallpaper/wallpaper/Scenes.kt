@@ -312,6 +312,8 @@ object Scenes {
         val reverseX: Boolean = false,
         /** How fast the scene settles back to centre where the phone is held: 0 quick, 1 normal, 2 slow. */
         val recentre: Int = 1,
+        /** Scene shuffle on the lock screen ([SceneShuffle.OFF], EACH_LOCK, HOURLY, DAILY). */
+        val shuffle: Int = SceneShuffle.OFF,
     ) {
         /** Seconds for the camera's reference attitude to follow the phone. */
         val recentreSeconds: Float get() = when (recentre) { 0 -> 1.5f; 2 -> 6f; else -> 3f }
@@ -322,6 +324,7 @@ object Scenes {
         return Options(
             p.getBoolean("battery_saver", false), p.getBoolean("steady_hands", false), p.getBoolean("reverse_x", false),
             p.getInt("recentre", 1).coerceIn(0, 2),
+            p.getInt("shuffle", SceneShuffle.OFF).coerceIn(SceneShuffle.OFF, SceneShuffle.DAILY),
         )
     }
 
@@ -342,7 +345,38 @@ object Scenes {
             .putBoolean("steady_hands", options.steadyHands)
             .putBoolean("reverse_x", options.reverseX)
             .putInt("recentre", options.recentre)
+            .putInt("shuffle", options.shuffle)
             .commit()
+    }
+
+    /**
+     * Scene shuffle: if due, makes the next library scene the lock screen's, and the home
+     * screen's too when `homeToo` (one engine draws both). Returns the new scene, or null.
+     */
+    fun shuffleIfDue(context: Context, homeToo: Boolean, now: Long = System.currentTimeMillis()): File? {
+        val p = prefs(context)
+        val mode = options(context).shuffle
+        if (!SceneShuffle.isDue(mode, p.getLong("shuffle_at", 0L), now)) return null
+        val excluded = shuffleExcluded(context)
+        val library = library(context).filter { baseName(it) !in excluded }
+        val current = chosenScene(context, lock = !homeToo)?.let(::baseName)
+        val deck = p.getStringSet("shuffle_deck", emptySet()).orEmpty()
+        val (pick, left) = SceneShuffle.next(library.map(::baseName), current, deck) ?: return null
+        val scene = library.first { baseName(it) == pick }
+        p.edit().putLong("shuffle_at", now).putStringSet("shuffle_deck", left).commit()
+        setChosen(context, scene, home = homeToo, lock = true)
+        return scene
+    }
+
+    /**
+     * Scenes left out of the shuffle (base names). Kept as the ones left out, not the ones
+     * in, so new scenes join the shuffle by themselves.
+     */
+    fun shuffleExcluded(context: Context): Set<String> =
+        prefs(context).getStringSet("shuffle_excluded", emptySet()).orEmpty()
+
+    fun setShuffleExcluded(context: Context, excluded: Set<String>) {
+        prefs(context).edit().putStringSet("shuffle_excluded", excluded.toSet()).commit()
     }
 
     /** The first-run screen has been seen. */
