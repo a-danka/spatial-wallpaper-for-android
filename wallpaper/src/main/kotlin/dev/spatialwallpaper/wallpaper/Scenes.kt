@@ -314,6 +314,8 @@ object Scenes {
         val recentre: Int = 1,
         /** Scene shuffle on the lock screen ([SceneShuffle.OFF], EACH_LOCK, HOURLY, DAILY). */
         val shuffle: Int = SceneShuffle.OFF,
+        /** The scene keeps still while Battery Saver is on (ScenePlayer.powerSave). */
+        val stillInBatterySaver: Boolean = true,
     ) {
         /** Seconds for the camera's reference attitude to follow the phone. */
         val recentreSeconds: Float get() = when (recentre) { 0 -> 1.5f; 2 -> 6f; else -> 3f }
@@ -325,6 +327,7 @@ object Scenes {
             p.getBoolean("battery_saver", false), p.getBoolean("steady_hands", false), p.getBoolean("reverse_x", false),
             p.getInt("recentre", 1).coerceIn(0, 2),
             p.getInt("shuffle", SceneShuffle.OFF).coerceIn(SceneShuffle.OFF, SceneShuffle.DAILY),
+            p.getBoolean("still_in_battery_saver", true),
         )
     }
 
@@ -346,6 +349,7 @@ object Scenes {
             .putBoolean("reverse_x", options.reverseX)
             .putInt("recentre", options.recentre)
             .putInt("shuffle", options.shuffle)
+            .putBoolean("still_in_battery_saver", options.stillInBatterySaver)
             .commit()
     }
 

@@ -1539,14 +1539,17 @@ private fun SettingsScreen(
         ) {
             GroupTitle("Wallpaper")
             SettingsGroup {
-                OptionRow(0, 3, "Save battery while moving", "Draw moving frames at lower resolution. The still image stays sharp.", options.batterySaver) {
+                OptionRow(0, 4, "Save battery while moving", "Draw moving frames at lower resolution. The still image stays sharp.", options.batterySaver) {
                     onOptions(options.copy(batterySaver = it))
                 }
-                OptionRow(1, 3, "Ignore small hand movements", "The scene only moves once you tilt the phone a little more.", options.steadyHands) {
+                OptionRow(1, 4, "Ignore small hand movements", "The scene only moves once you tilt the phone a little more.", options.steadyHands) {
                     onOptions(options.copy(steadyHands = it))
                 }
-                OptionRow(2, 3, "Reverse left-right motion", "Flip which way the scene moves when you tilt the phone sideways.", options.reverseX) {
+                OptionRow(2, 4, "Reverse left-right motion", "Flip which way the scene moves when you tilt the phone sideways.", options.reverseX) {
                     onOptions(options.copy(reverseX = it))
+                }
+                OptionRow(3, 4, "Keep still in Battery Saver", "While Battery Saver is on, the scene stops moving with the phone, to save power.", options.stillInBatterySaver) {
+                    onOptions(options.copy(stillInBatterySaver = it))
                 }
             }
             SettingsGroup {

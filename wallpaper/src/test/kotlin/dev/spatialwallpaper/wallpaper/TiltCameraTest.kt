@@ -61,4 +61,28 @@ class TiltCameraTest {
         assertEquals(0f, cam.eyeX, 0f)
         assertEquals(0f, cam.eyeY, 0f)
     }
+
+    @Test
+    fun centreReturnsToTheMiddleAndStays() {
+        // Battery Saver mid-motion: tilted, on the last launcher page, zoomed out.
+        val cam = camera()
+        cam.setPage(1f)
+        cam.setZoomOut(1f)
+        repeat(120) { cam.step(1 / 60f) }
+        assertTrue(abs(cam.eyeX) > 0f && cam.eyeZ < 0f)
+        cam.centre()
+        var action = FrameAction.MOTION
+        var steps = 0
+        while (action != FrameAction.FINAL && steps < 2_000) {
+            action = cam.step(1 / 60f)
+            if (action == FrameAction.MOTION) cam.markDrawn(false)
+            steps++
+        }
+        assertEquals(FrameAction.FINAL, action)
+        assertEquals(0f, cam.eyeX, 1e-6f)
+        assertEquals(0f, cam.eyeY, 1e-6f)
+        assertEquals(0f, cam.eyeZ, 1e-6f)
+        cam.markDrawn(true)
+        assertEquals("still: nothing more to draw", FrameAction.IDLE, cam.step(1 / 60f))
+    }
 }

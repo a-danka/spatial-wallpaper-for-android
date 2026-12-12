@@ -66,9 +66,36 @@ class ScenePlayer(private val context: Context, private val tag: String) : Senso
     /** Called after the framing changes (scene or surface), e.g. for wallpaper colours. */
     var onFraming: ((scene: SceneGeometry, file: File, width: Int, height: Int) -> Unit)? = null
 
-    // "Remove animations" (animator duration scale 0): keep the scene still.
+    /**
+     * Battery Saver is on and the user keeps the scene still then (set by the wallpaper
+     * engine, as iOS turns spatial scenes off in Low Power Mode). The editor never sets it.
+     */
+    @Volatile var powerSave = false
+        private set
+    private var visible = false
+
+    // "Remove animations" (animator duration scale 0) or [powerSave]: keep the scene still.
     val motionEnabled
-        get() = Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f
+        get() = !powerSave &&
+            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f
+
+    /**
+     * Starts or stops [powerSave]. While shown, the sensors go off (or on) at once and the
+     * view eases back to the centre, where it then stays without drawing.
+     */
+    fun setPowerSave(on: Boolean) {
+        if (on == powerSave) return
+        powerSave = on
+        if (!visible) return
+        if (motionEnabled) {
+            camera.recentre()
+            sensors.registerListener(this, rotation, SensorManager.SENSOR_DELAY_GAME)
+        } else {
+            sensors.unregisterListener(this)
+            camera.centre()
+        }
+        render.requestFrames()
+    }
 
     // Duty cycle while visible (logged when hidden): what the battery pays for.
     private var visibleSinceMs = 0L
@@ -367,10 +394,12 @@ class ScenePlayer(private val context: Context, private val tag: String) : Senso
 
     /** Shown: options, re-centred tilt, sensors on. Hidden: sensors and frames off. */
     fun setVisible(visible: Boolean) {
+        this.visible = visible
         if (visible) {
             applyOptions()
             camera.recentre()
             if (motionEnabled) sensors.registerListener(this, rotation, SensorManager.SENSOR_DELAY_GAME)
+            else camera.centre()
             visibleSinceMs = SystemClock.elapsedRealtime()
             gpuMs.clear()  // per visible session, so a report never spans hidden time
             render.setActive(true)

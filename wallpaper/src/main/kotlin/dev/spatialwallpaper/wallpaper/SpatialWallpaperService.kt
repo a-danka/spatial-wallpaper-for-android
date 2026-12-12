@@ -94,7 +94,9 @@ class SpatialWallpaperService : WallpaperService() {
                 addAction(Intent.ACTION_SCREEN_ON)
                 addAction(Intent.ACTION_SCREEN_OFF)
                 addAction(Intent.ACTION_USER_PRESENT)
+                addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
             })
+            updatePowerSave()
             event("created (flags $wallpaperFlags${if (isPreview) ", preview" else ""})")
             val scene = chosenScene()
             if (isPreview) {
@@ -131,8 +133,16 @@ class SpatialWallpaperService : WallpaperService() {
         private val lockEvents = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
                 if (intent.action == Intent.ACTION_SCREEN_OFF) shuffle()
+                if (intent.action == PowerManager.ACTION_POWER_SAVE_MODE_CHANGED) return updatePowerSave()
                 updateShown("${intent.action?.substringAfterLast('.')}")
             }
+        }
+
+        /** Keeps the scene still while Battery Saver is on, unless the user turned that off. */
+        private fun updatePowerSave() {
+            val on = power.isPowerSaveMode && Scenes.options(this@SpatialWallpaperService).stillInBatterySaver
+            if (on != player.powerSave) event("Battery Saver: ${if (on) "scene kept still" else "motion back"}")
+            player.setPowerSave(on)
         }
 
         /**
@@ -158,7 +168,10 @@ class SpatialWallpaperService : WallpaperService() {
             event("${if (show) "rendering" else "not rendering"} ($reason: visible $systemVisible, " +
                 "keyguard ${if (locked) "locked" else "unlocked"}, ${if (interactive) "interactive" else "not interactive"})")
             shown = show
-            if (show) followChosenScene()
+            if (show) {
+                followChosenScene()
+                updatePowerSave()  // the option may have changed while hidden
+            }
             player.setVisible(show)
         }
 
@@ -389,6 +402,19 @@ class TiltCamera(
     fun recentre() {
         hasRef = false
         holdPending = true
+    }
+
+    /**
+     * Motion off (Battery Saver, "Remove animations"): the target goes to the centre view,
+     * with no tilt, page or zoom left in it; the eye eases there on the next frames.
+     */
+    fun centre() {
+        tiltX = 0f; tiltY = 0f
+        holdX = 0f; holdY = 0f; holdPending = false
+        manualX = 0f; manualY = 0f
+        page = 0f
+        zoomOut = 0f
+        hasRef = false
     }
 
     /** Launcher page position, -1 (first) to 1 (last); returns true if frames are needed. */
