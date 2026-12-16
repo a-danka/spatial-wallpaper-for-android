@@ -11,6 +11,7 @@ The 3D scene is made **on the phone**, from a single photo, with Apple's [SHARP]
 - **Create a scene:** pick a photo, frame it for the screen, and the phone builds the scene in the background (about 35 s, or about 60 s with *Steadier depth*, which is on by default).
 - **Edit it:** a live 3D preview with focus (tap what should stay still), depth amount (with an automatic per-photo value), how much tilt gives the full motion, and framing.
 - **Set it as the wallpaper:** home screen, lock screen, or both, with a different scene on each.
+- **Reframe (experimental, off by default):** look at a scene from another angle after the photo was taken. Drag to turn around what's in focus, pinch to move closer or step back; beyond the photo, its colours extend softly. Turn it on in Settings > Experimental.
 - **Shuffle scenes:** the lock screen moves on to another of your scenes each time you lock the phone, hourly or daily.
 - Material 3 Expressive design with colours from each scene's photo, a lock-screen clock preview in the editor, and battery-aware rendering: nothing is drawn while the scene is still or hidden, and the scene keeps still in Battery Saver.
 

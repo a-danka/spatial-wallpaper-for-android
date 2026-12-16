@@ -30,6 +30,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -117,8 +118,12 @@ import kotlinx.coroutines.withContext
  * Shown inside [MainActivity], cross-faded with the library. Create
  * one per opened scene and [dispose] it when the editor leaves the screen.
  */
+/** Screen px of the most-moving content per finger px in the Reframe drag. */
+private const val REFRAME_DRAG_GAIN = 0.5f
+
 class SceneEditor(private val activity: ComponentActivity, val scene: File, val reveal: Boolean) {
     private val full: File? = Scenes.fullOf(activity, scene)
+    private val reframeOn = Scenes.experimentalReframe(activity)  // the experimental Reframe tool
     private val player = ScenePlayer(activity, "SpatialEditor")
 
     // Editor state (Compose reads these).
@@ -195,6 +200,89 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
         setShown(false)
         player.onFirstFrame = null
         player.quit()
+        disposed = true
+        wide?.let { thread(name = "backdrop-delete") { Thread.sleep(2000); it.delete() } }  // after the renderer let go
+    }
+
+    // Reframe's preview: the unpruned scene with its Backdrop, made when the tool first opens.
+    private var wide: File? = null
+    @Volatile private var disposed = false
+
+    // Reframe: how far this scene can turn each way (Reframe.reach), for the current focus,
+    // framing, Depth and dolly; recomputed when one of them changes.
+    private var reachKey = ""
+    private var reachTable by mutableStateOf(FloatArray(Reframe.DIRECTIONS) { Reframe.MAX_ANGLE })
+
+    private fun reachFor(s: Scenes.Settings): FloatArray {
+        val key = "${s.focus} ${s.intensity} ${s.frameX} ${s.frameY} ${(s.view.dolly * 100).toInt()} ${player.overscanFor(Reframe.View())}"
+        if (key != reachKey) {
+            reachKey = key
+            reachTable = Reframe.reach(s.view.dolly, player::overscanFor)
+        }
+        return reachTable
+    }
+
+    private val vibrator = activity.getSystemService(android.os.VibratorManager::class.java)?.defaultVibrator
+    private val lowTicks = vibrator?.areAllPrimitivesSupported(android.os.VibrationEffect.Composition.PRIMITIVE_LOW_TICK) == true
+
+    /** A light tick, `strength` 0..1 (the system's low tick primitive, as touch feedback). */
+    private fun tick(strength: Float) {
+        val v = vibrator ?: return
+        if (!lowTicks) {
+            activity.window.decorView.performHapticFeedback(android.view.HapticFeedbackConstants.SEGMENT_FREQUENT_TICK)
+            return
+        }
+        runCatching { v.vibrate(
+            android.os.VibrationEffect.startComposition()
+                .addPrimitive(android.os.VibrationEffect.Composition.PRIMITIVE_LOW_TICK, strength.coerceIn(0.05f, 1f))
+                .compose(),
+            android.os.VibrationAttributes.createForUsage(android.os.VibrationAttributes.USAGE_TOUCH),
+        ) }  // never let feedback break the gesture
+    }
+
+    /** One step of the Reframe drag or pinch (see the gesture over the preview). */
+    private fun reframeGesture(pan: androidx.compose.ui.geometry.Offset, zoomChange: Float, atLimit: Boolean, setAtLimit: (Boolean) -> Unit) {
+        val v = settings.view
+        val ppm = player.pxPerMetre
+        val f = player.focusDepth
+        if (ppm <= 0f || f <= 0f) return
+        val table = reachFor(settings)
+        val max = Reframe.MAX_ANGLE
+        // Finger px to degrees: DRAG_GAIN screen px of the most-moving content per finger px.
+        val perPx = Math.toDegrees((REFRAME_DRAG_GAIN / ppm / f).toDouble()).toFloat()
+        var dYaw = -pan.x * perPx
+        var dPitch = pan.y * perPx
+        val before = kotlin.math.hypot(v.yaw, v.pitch) / Reframe.reachToward(table, v.yaw, v.pitch).coerceAtLeast(0.1f)
+        if (dYaw * v.yaw + dPitch * v.pitch > 0f) {  // outwards: resistance grows towards the limit
+            val k = 1f - 0.7f * (before * before).coerceAtMost(1f)
+            dYaw *= k
+            dPitch *= k
+        }
+        val dolly = (v.dolly + (zoomChange - 1f) * 0.6f).coerceIn(Reframe.DOLLY_RANGE.start, Reframe.DOLLY_RANGE.endInclusive)
+        val wanted = Reframe.View((v.yaw + dYaw).coerceIn(-max, max), (v.pitch + dPitch).coerceIn(-max, max), dolly)
+        val next = Reframe.limit(wanted, player::overscanFor)
+        val after = (kotlin.math.hypot(next.yaw, next.pitch) /
+            Reframe.reachToward(reachFor(settings.copy(view = next)), next.yaw, next.pitch).coerceAtLeast(0.1f)).coerceIn(0f, 1f)
+        // Ten ticks from straight on to the limit, firmer the further out; a click at the limit.
+        val limit = next != wanted || after >= 0.98f || (zoomChange != 1f && dolly != v.dolly + (zoomChange - 1f) * 0.6f)
+        if (limit && !atLimit) activity.window.decorView.performHapticFeedback(android.view.HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE)
+        else if (!limit && (after * 10).toInt() != (before.coerceAtMost(1f) * 10).toInt()) tick(0.15f + 0.85f * after * after)
+        else if (!limit && (next.dolly / 0.05f).toInt() != (v.dolly / 0.05f).toInt()) tick(0.2f + 0.6f * kotlin.math.abs(next.dolly) / 0.5f)
+        setAtLimit(limit)
+        if (next != v) update(settings.copy(view = next))
+    }
+
+    private fun ensureWide() {
+        val f = full ?: return
+        if (wide != null) return
+        val photo = Scenes.photoOf(activity, scene) ?: return
+        val out = File(f.parentFile, Scenes.baseName(scene) + ScenePlayer.WIDE_SUFFIX)
+        wide = out
+        thread(name = "backdrop") {
+            val ok = runCatching { Backdrop.write(activity, f, out, photo) }
+                .onFailure { android.util.Log.e("SpatialEditor", "backdrop failed", it) }.isSuccess
+            activity.runOnUiThread { if (ok && !disposed) player.replaceEditingFile(out) }
+        }
     }
 
     /** The live view's overscan zoom (for the backdrop photo to match it). */
@@ -273,7 +361,7 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
 
     /** True if the fitted scene must be remade (what it was cut for changed). */
     private fun needsRefit(a: Scenes.Settings, b: Scenes.Settings) =
-        a.intensity != b.intensity || a.focus != b.focus || a.frameX != b.frameX || a.frameY != b.frameY
+        a.intensity != b.intensity || a.focus != b.focus || a.frameX != b.frameX || a.frameY != b.frameY || a.view != b.view
 
     /** Saves the settings, remaking the fitted scene if needed (about 6 s), then runs [then]. */
     private fun save(then: () -> Unit) {
@@ -363,7 +451,7 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
         )
     }
 
-    private enum class Tool { FOCUS, DEPTH, MOTION, FRAME }
+    private enum class Tool { FOCUS, DEPTH, MOTION, FRAME, REFRAME }
 
     /** What the Frame tool overlays: the lock screen's clock (small or large), or the home screen. */
     private enum class FrameView { LOCK, LOCK_LARGE, HOME }
@@ -595,6 +683,17 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
                         }
                     }
                     .pointerInput(tool) {
+                        if (tool != Tool.REFRAME) return@pointerInput
+                        // Drag turns the viewpoint around the focus, as if turning the scene
+                        // in your hand: the most-moving content follows the finger at the same
+                        // speed on every photo. Pinch moves closer or back. The scene follows
+                        // less the nearer it gets to this photo's limit, with ticks that grow
+                        // firmer on the way (like the system's brightness slider).
+                        var atLimit = false
+                        detectTransformGestures { _, pan, zoomChange, _ -> reframeGesture(pan, zoomChange, atLimit) { atLimit = it } }
+                    }
+                    .pointerInput(tool) {
+                        if (tool == Tool.REFRAME) return@pointerInput
                         var dragX = 0f
                         var dragY = 0f
                         var atLimit = false
@@ -776,6 +875,7 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
                                 Tool.DEPTH -> DepthPanel()
                                 Tool.MOTION -> MotionPanel()
                                 Tool.FRAME -> FramePanel()
+                                Tool.REFRAME -> ReframePanel()
                                 null -> Unit
                             }
                             message?.let {
@@ -795,12 +895,14 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
                     ) {
                         fun pick(t: Tool) {
                             message = null
+                            if (t == Tool.REFRAME) ensureWide()
                             tool = if (tool == t) null else t
                         }
                         ToolButton("Focus", R.drawable.ic_focus, tool == Tool.FOCUS, editable) { pick(Tool.FOCUS) }
                         ToolButton("Depth", R.drawable.ic_depth, tool == Tool.DEPTH, editable) { pick(Tool.DEPTH) }
                         ToolButton("Motion", R.drawable.ic_motion, tool == Tool.MOTION, true) { pick(Tool.MOTION) }
                         ToolButton("Frame", R.drawable.ic_frame, tool == Tool.FRAME, editable) { pick(Tool.FRAME) }
+                        if (reframeOn) ToolButton("Reframe", R.drawable.ic_reframe, tool == Tool.REFRAME, editable) { pick(Tool.REFRAME) }
                     }
                     Spacer(Modifier.weight(1f))
                     // Expressive medium button (56 dp): height, padding, icon and label from the size tokens.
@@ -1028,6 +1130,76 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
     }
 
     @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+    @Composable
+    private fun ReframePanel() {
+        val v = settings.view
+        val table = reachFor(settings)
+        Text("Reframe", style = MaterialTheme.typography.titleMediumEmphasized)
+        Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            ReframeRange(table, v, Modifier.size(96.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    "Drag the scene to see it from another angle. Pinch to move closer or step back.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    "The shape is how far this photo can turn: deep scenes turn less.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        fun side(a: Float, neg: String, pos: String) = if (abs(a) < 0.5f) null else "%.0f° %s".format(abs(a), if (a < 0) neg else pos)
+        val parts = listOfNotNull(
+            side(v.yaw, "left", "right"), side(v.pitch, "down", "up"),
+            if (abs(v.dolly) < 0.02f) null else "%.0f%% %s".format(abs(v.dolly) * 100, if (v.dolly < 0) "back" else "closer"),
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                if (parts.isEmpty()) "Straight on, as photographed" else parts.joinToString(", "),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = { update(settings.copy(view = Reframe.View())) }, enabled = !v.isCentre) { Text("Reset") }
+        }
+    }
+
+    /**
+     * Where the view is within this photo's range: the turn the photo allows each way
+     * (filled), the 10 degree maximum (ring), and the view now (dot). The dot moves the
+     * way the finger does: a drag to the right turns the scene to the right.
+     */
+    @Composable
+    private fun ReframeRange(table: FloatArray, view: Reframe.View, modifier: Modifier) {
+        val colors = MaterialTheme.colorScheme
+        val most = table.max()
+        Canvas(modifier.semantics {
+            contentDescription = "This photo can turn up to %.0f degrees".format(most)
+        }) {
+            val c = center
+            val r = size.minDimension / 2f - 6.dp.toPx()
+            fun at(yaw: Float, pitch: Float) = androidx.compose.ui.geometry.Offset(
+                c.x - yaw / Reframe.MAX_ANGLE * r, c.y + pitch / Reframe.MAX_ANGLE * r,
+            )
+            drawCircle(colors.outlineVariant, radius = r, center = c, style = Stroke(width = 1.dp.toPx()))
+            val shape = androidx.compose.ui.graphics.Path()
+            table.forEachIndexed { k, reach ->
+                val a = 2.0 * Math.PI * k / table.size
+                val p = at((reach * kotlin.math.cos(a)).toFloat(), (reach * kotlin.math.sin(a)).toFloat())
+                if (k == 0) shape.moveTo(p.x, p.y) else shape.lineTo(p.x, p.y)
+            }
+            shape.close()
+            drawPath(shape, colors.secondaryContainer)
+            drawPath(shape, colors.secondary, style = Stroke(width = 1.5.dp.toPx()))
+            drawCircle(colors.onSecondaryContainer.copy(alpha = 0.4f), radius = 2.dp.toPx(), center = c)
+            val dot = at(view.yaw, view.pitch)
+            drawCircle(colors.surface, radius = 7.dp.toPx(), center = dot)
+            drawCircle(colors.primary, radius = 5.dp.toPx(), center = dot)
+        }
+    }
+
     @Composable
     private fun FramePanel() {
         val (sx, sy) = player.frameSlackNow()

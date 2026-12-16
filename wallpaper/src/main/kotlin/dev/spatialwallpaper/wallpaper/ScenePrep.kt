@@ -35,18 +35,31 @@ object ScenePrep {
         /** Framing: the view's centre offset from the photo's centre (source px). */
         offsetX: Float = 0f,
         offsetY: Float = 0f,
+        /** Reframing: the resting viewpoint the motion plays around. */
+        view: Reframe.View = Reframe.View(),
+        /** The photo to put a [Backdrop] behind the scene from; null = none. */
+        backdrop: File? = null,
+        /** For the backdrop's outpainting model (assets). */
+        context: android.content.Context? = null,
     ): ScenePruner.Result {
         val scene = readSceneGeometry(full).let { if (focus != null) it.copy(focus = focus) else it }
         val edges = edgeDepths(full, scene)
         val camera = TiltCamera(intensity = intensity)
-        val eyeX = camera.maxEyeXFraction * scene.maxLateral
-        val eyeY = camera.maxEyeYFraction * scene.maxLateral
-        val dolly = camera.maxDollyFraction * scene.maxMedial
+        val base = Reframe.eye(view, scene.focus, scene.depthNear)
+        // The overscan covers the motion around the reframed viewpoint, either way.
+        val eyeX = camera.maxEyeXFraction * scene.maxLateral + kotlin.math.abs(base[0])
+        val eyeY = camera.maxEyeYFraction * scene.maxLateral + kotlin.math.abs(base[1])
+        val dolly = camera.maxDollyFraction * scene.maxMedial + maxOf(0f, -base[2])
+        val reachX = camera.maxEyeXFraction * scene.maxLateral
+        val reachY = camera.maxEyeYFraction * scene.maxLateral
+        val dollyReach = camera.maxDollyFraction * scene.maxMedial
         // Another screen shape has other slack: keep the framing within it.
         val (slackX, slackY) = frameSlack(scene, edges, screenWidth, screenHeight, eyeX, eyeY, dolly)
         val ox = offsetX.coerceIn(-slackX, slackX)
         val oy = offsetY.coerceIn(-slackY, slackY)
-        val zoom = overscanZoom(scene, edges, screenWidth, screenHeight, eyeX, eyeY, dolly, ox, oy)
+        // With a backdrop, its border is what must stay off screen (it covers the photo's).
+        val zoom = if (backdrop == null) overscanZoom(scene, edges, screenWidth, screenHeight, eyeX, eyeY, dolly, ox, oy)
+            else Backdrop.geometry(scene).let { (g, e) -> overscanZoom(g, e, screenWidth, screenHeight, eyeX, eyeY, dolly, ox, oy) }
         val scale = evalScale ?: renderScaleFor(scene, screenWidth, screenHeight, zoom)
         // As SplatRenderer sizes its offscreen target.
         val width = maxOf(1, (screenWidth * scale + 0.5f).toInt())
@@ -56,10 +69,10 @@ object ScenePrep {
             (0 until n).map { i ->
                 val u = if (n == 1) 0f else 2f * i / (n - 1) - 1f
                 val v = if (n == 1) 0f else 2f * j / (n - 1) - 1f
-                floatArrayOf(u * eyeX, v * eyeY, z)
+                floatArrayOf(base[0] + u * reachX, base[1] + v * reachY, base[2] + z)
             }
         }
-        val eyes = grid(5, 0f) + grid(3, -dolly)
+        val eyes = grid(5, 0f) + grid(3, -dollyReach)
         val result = ScenePruner.prune(
             full, out, width, height, zoom, eyes,
             edges = floatArrayOf(edges.xNear, edges.yNear, maxOf(edges.xFar, edges.yFar)),
@@ -68,6 +81,8 @@ object ScenePrep {
             offsetX = ox,
             offsetY = oy,
         )
+        if (backdrop != null) Backdrop.write(requireNotNull(context) { "a backdrop needs a context" }, out, out, backdrop)  // the zoom above counts on it
+        if (!view.isCentre) Reframe.sortFor(out, base, scene.focus)
         Log.i(TAG, "${full.name}: ${result.kept}/${result.total} splats kept at ${width}x$height, " +
             "zoom %.3f, %d eyes, %.1f s".format(zoom, eyes.size, result.seconds))
         return result

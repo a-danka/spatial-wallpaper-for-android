@@ -51,6 +51,9 @@ class ScenePlayer(private val context: Context, private val tag: String) : Senso
     @Volatile private var drawFrameX = 0f  // ... clamped to this screen's slack
     @Volatile private var drawFrameY = 0f
     @Volatile private var drawFocus = 0f  // look-at depth (m) for the renderer
+    @Volatile private var viewEye = floatArrayOf(0f, 0f, 0f)  // reframed resting eye (m)
+    private var view = Reframe.View()
+    private var hasBackdrop = false  // the file shown has a Backdrop (its overscan follows that)
     @Volatile private var highlightDepth = 1f  // a band of light (the editor's effects)
     @Volatile private var highlightStrength = 0f
     @Volatile private var highlightColor = floatArrayOf(1f, 0.95f, 0.85f)  // linear RGB
@@ -148,7 +151,7 @@ class ScenePlayer(private val context: Context, private val tag: String) : Senso
                         renderer.setHighlight(highlightDepth, highlightStrength)
                         highlightColor.let { renderer.setHighlightColor(it[0], it[1], it[2]) }
                         renderer.setDisplayP3(displayP3)
-                        renderer.draw(camera.eyeX, camera.eyeY, camera.eyeZ, zoom)
+                        viewEye.let { renderer.draw(it[0] + camera.eyeX, it[1] + camera.eyeY, it[2] + camera.eyeZ, zoom) }
                         if (!presented(renderer)) return@onFrame true
                         camera.markDrawn(sharp = false)
                         lastDrawNs = frameTimeNanos
@@ -166,7 +169,7 @@ class ScenePlayer(private val context: Context, private val tag: String) : Senso
                     renderer.setHighlight(highlightDepth, highlightStrength)
                     highlightColor.let { renderer.setHighlightColor(it[0], it[1], it[2]) }
                     renderer.setDisplayP3(displayP3)
-                    renderer.draw(camera.eyeX, camera.eyeY, camera.eyeZ, zoom)
+                    viewEye.let { renderer.draw(it[0] + camera.eyeX, it[1] + camera.eyeY, it[2] + camera.eyeZ, zoom) }
                     if (!presented(renderer)) return@onFrame true  // try again next vsync
                     camera.markDrawn(sharp = true)
                     finalFrames++
@@ -226,6 +229,8 @@ class ScenePlayer(private val context: Context, private val tag: String) : Senso
         camera.fullTilt = settings.fullTilt
         frameX = settings.frameX
         frameY = settings.frameY
+        view = settings.view
+        hasBackdrop = if (editing != null) file.name.endsWith(WIDE_SUFFIX) else settings.backdrop
         runCatching {
             val raw = readSceneGeometry(file)
             // A cropped scene has lost its border splats: use the depths stored before.
@@ -234,6 +239,7 @@ class ScenePlayer(private val context: Context, private val tag: String) : Senso
             val scene = if (editing != null) settings.focus?.let { raw.copy(focus = it) } ?: raw else raw
             geometry = scene
             drawFocus = scene.focus
+            viewEye = Reframe.eye(view, scene.focus, scene.depthNear)
             Log.i(tag, "scene ${file.name}: edges $edges${if (displayP3) ", Display P3 colours" else ""}")
         }.onFailure { Log.e(tag, "no scene", it) }
         if (surface != null && surface.isValid) render.setScene(file.path, surface) else render.setScenePath(file.path)
@@ -292,7 +298,8 @@ class ScenePlayer(private val context: Context, private val tag: String) : Senso
                 ScenePrep.prepare(
                     full, want, width, height,
                     intensity = settings.intensity, focus = settings.focus,
-                    offsetX = settings.frameX, offsetY = settings.frameY,
+                    offsetX = settings.frameX, offsetY = settings.frameY, view = settings.view,
+                    backdrop = Scenes.backdropPhoto(context, base, settings), context = context,
                 )
             }.onFailure { Log.e(tag, "variant fit failed", it) }.isSuccess
             main.post {
@@ -319,9 +326,11 @@ class ScenePlayer(private val context: Context, private val tag: String) : Senso
         camera.fullTilt = settings.fullTilt
         frameX = settings.frameX
         frameY = settings.frameY
+        view = settings.view
         val scene = settings.focus?.let { raw.copy(focus = it) } ?: raw
         geometry = scene
         drawFocus = scene.focus
+        viewEye = Reframe.eye(view, scene.focus, scene.depthNear)
         if (surfaceWidth > 0) updateFraming(surfaceWidth, surfaceHeight)
         camera.invalidate()
         render.requestFrames()
@@ -359,12 +368,56 @@ class ScenePlayer(private val context: Context, private val tag: String) : Senso
         val scene = geometry ?: return 0f to 0f
         val sceneEdges = edges ?: return 0f to 0f
         if (surfaceWidth <= 0) return 0f to 0f
-        return frameSlack(
-            scene, sceneEdges, surfaceWidth, surfaceHeight,
-            camera.maxEyeXFraction * scene.maxLateral, camera.maxEyeYFraction * scene.maxLateral,
-            camera.maxDollyFraction * scene.maxMedial,
+        val (eyeX, eyeY, dolly) = motionReach(scene)
+        return frameSlack(scene, sceneEdges, surfaceWidth, surfaceHeight, eyeX, eyeY, dolly)
+    }
+
+    /**
+     * The overscan zoom [view] would need on this surface (the Reframe tool keeps it near
+     * the straight-on one: more zoom enlarges the scene past its detail). 0 if unknown.
+     */
+    fun overscanFor(view: Reframe.View): Float {
+        val scene = geometry ?: return 0f
+        val sceneEdges = edges ?: return 0f
+        if (surfaceWidth <= 0) return 0f
+        val (eyeX, eyeY, dolly) = motionReach(scene, Reframe.eye(view, scene.focus, scene.depthNear))
+        val (slackX, slackY) = frameSlack(scene, sceneEdges, surfaceWidth, surfaceHeight, eyeX, eyeY, dolly)
+        return zoomFor(
+            scene, sceneEdges, surfaceWidth, surfaceHeight, eyeX, eyeY, dolly,
+            frameX.coerceIn(-slackX, slackX), frameY.coerceIn(-slackY, slackY), hasBackdrop && !view.isCentre,
         )
     }
+
+    /** [overscanZoom], or with a backdrop, that for its larger border at its depth. */
+    private fun zoomFor(
+        scene: SceneGeometry, edges: EdgeDepths, w: Int, h: Int, eyeX: Float, eyeY: Float, dolly: Float,
+        ox: Float, oy: Float, backdrop: Boolean,
+    ): Float = if (!backdrop) overscanZoom(scene, edges, w, h, eyeX, eyeY, dolly, ox, oy)
+        else Backdrop.geometry(scene).let { (g, e) -> overscanZoom(g, e, w, h, eyeX, eyeY, dolly, ox, oy) }
+
+    /** Plays the editor's scene from another file of it (e.g. with its [Backdrop] added). */
+    fun replaceEditingFile(file: File) {
+        if (editing == null) return
+        baseFile = file
+        display(file, lastSurface)
+    }
+
+    /** The eye's reach for overscan (m): the tilt motion around the reframed viewpoint, either way. */
+    private fun motionReach(scene: SceneGeometry, base: FloatArray = viewEye): Triple<Float, Float, Float> {
+        return Triple(
+            camera.maxEyeXFraction * scene.maxLateral + kotlin.math.abs(base[0]),
+            camera.maxEyeYFraction * scene.maxLateral + kotlin.math.abs(base[1]),
+            camera.maxDollyFraction * scene.maxMedial + maxOf(0f, -base[2]),
+        )
+    }
+
+    /**
+     * Screen px the most-moving content (nearest or farthest from the focus) slides per
+     * metre of sideways eye motion: the Reframe drag uses it so a finger moves the scene the
+     * same on every photo, however deep.
+     */
+    var pxPerMetre = 0f
+        private set
 
     /** The look-at depth (m) being drawn. */
     val focusDepth: Float get() = drawFocus
@@ -442,14 +495,12 @@ class ScenePlayer(private val context: Context, private val tag: String) : Senso
         val scene = geometry ?: return
         val file = sceneFile ?: return
         val sceneEdges = edges ?: return
-        val eyeX = camera.maxEyeXFraction * scene.maxLateral
-        val eyeY = camera.maxEyeYFraction * scene.maxLateral
-        val dolly = camera.maxDollyFraction * scene.maxMedial
+        val (eyeX, eyeY, dolly) = motionReach(scene)
         // This screen's shape may have less slack than the one the framing was chosen on.
         val (slackX, slackY) = frameSlack(scene, sceneEdges, width, height, eyeX, eyeY, dolly)
         val clampedX = frameX.coerceIn(-slackX, slackX)
         val clampedY = frameY.coerceIn(-slackY, slackY)
-        val z = overscanZoom(scene, sceneEdges, width, height, eyeX, eyeY, dolly, clampedX, clampedY)
+        val z = zoomFor(scene, sceneEdges, width, height, eyeX, eyeY, dolly, clampedX, clampedY, hasBackdrop && !view.isCentre)
         zoom = z
         drawFrameX = clampedX
         drawFrameY = clampedY
@@ -459,6 +510,7 @@ class ScenePlayer(private val context: Context, private val tag: String) : Senso
         // farthest content; in depth, the half diagonal shrinking at the near depth.
         val cover = maxOf(width / scene.width.toFloat(), height / scene.height.toFloat())
         val parallax = maxOf(1f / scene.depthNear - 1f / scene.focus, 1f / scene.focus - 1f / scene.depthFar)
+        pxPerMetre = scene.focalPx * cover * z * parallax
         camera.configure(
             scene.maxLateral, scene.maxMedial,
             pxPerMetre = scene.focalPx * cover * z * parallax,
@@ -500,5 +552,8 @@ class ScenePlayer(private val context: Context, private val tag: String) : Senso
         const val MOTION_SCALE = 1f
         /** Wake threshold (px) with "Ignore small hand movements". */
         const val STEADY_WAKE_PX = 4f
+
+        /** The editor's copy of the unpruned scene with a [Backdrop] in front (Scenes dir). */
+        const val WIDE_SUFFIX = ".wide.spscene"
     }
 }

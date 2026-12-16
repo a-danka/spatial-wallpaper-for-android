@@ -6,6 +6,8 @@
     <uses-feature android:name="android.hardware.vulkan.version" android:version="0x401000" android:required="true" />
 
     <!-- SceneGenerationService: a mediaProcessing foreground service (PLAN.md §4.3). -->
+    <!-- Reframe drag: ticks of varying strength (a normal permission, granted at install). -->
+    <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />

@@ -1147,6 +1147,11 @@ private fun SceneTile(
         if (value == null) value = withContext(Dispatchers.IO) { TileImages.load(context, scene, aspect) }
     }
     val date = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(scene.lastModified()))
+    // Reframed (the experimental Reframe tool): marked, so it's clear why it looks different
+    // and that Reframe must be on to change it back. A refit rewrites the file: re-read then.
+    val reframed by produceState(false, scene, scene.lastModified()) {
+        value = withContext(Dispatchers.IO) { !Scenes.settings(context, scene).view.isCentre }
+    }
     val badge = when {
         isHome && isLock -> "Home & lock"
         isHome -> "Home"
@@ -1208,7 +1213,8 @@ private fun SceneTile(
             Image(
                 it,
                 contentDescription = (if (private) "Private scene from $date" else "Scene from $date") +
-                    (badge?.let { b -> ", ${b.lowercase()} screen wallpaper" } ?: ""),
+                    (badge?.let { b -> ", ${b.lowercase()} screen wallpaper" } ?: "") +
+                    (if (reframed) ", reframed" else ""),
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize().then(
                     if (blur > 0.dp) Modifier.blur(blur, androidx.compose.ui.draw.BlurredEdgeTreatment.Rectangle) else Modifier,
@@ -1243,6 +1249,19 @@ private fun SceneTile(
         ) {
             Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.32f)), contentAlignment = Alignment.Center) {
                 LoadingIndicator(Modifier.size(56.dp))
+            }
+        }
+        if (reframed && !private) {
+            // Reframed: a small round mark with the Reframe tool's icon, bottom left.
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                shape = CircleShape,
+                modifier = Modifier.align(Alignment.BottomStart).padding(8.dp).size(28.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(painterResource(R.drawable.ic_reframe), contentDescription = null, modifier = Modifier.size(16.dp))
+                }
             }
         }
         badge?.let {
@@ -1625,6 +1644,15 @@ private fun SettingsScreen(
                     }
                 }
             }
+            var reframe by remember { mutableStateOf(Scenes.experimentalReframe(context)) }
+            GroupTitle("Experimental")
+            SettingsGroup {
+                OptionRow(0, 1, "Reframe", "A tool in the editor to look at a scene from another angle, closer or further back. Still in development.", reframe) {
+                    reframe = it
+                    Scenes.setExperimentalReframe(context, it)
+                }
+            }
+            Footnote("Reframed scenes keep their view, with a Reframe mark in the library. To change one back, turn Reframe on and use Reset.")
             GroupTitle("About")
             SettingsGroup {
                 InfoItem(0, 4, "Spatial Wallpaper, research preview") {

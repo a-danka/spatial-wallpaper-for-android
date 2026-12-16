@@ -9,6 +9,8 @@ plugins {
 // benchmark activity. Splits into :app and a :wallpaper library with the Compose UI
 // (PLAN.md §6-7).
 android {
+    // Models in assets are memory-mapped from the APK: keep them uncompressed.
+    androidResources { noCompress += "tflite" }
     namespace = "dev.spatialwallpaper.wallpaper"
     compileSdk = 37
 

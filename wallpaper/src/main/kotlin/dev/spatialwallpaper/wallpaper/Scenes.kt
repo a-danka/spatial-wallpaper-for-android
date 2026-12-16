@@ -192,6 +192,10 @@ object Scenes {
         val autoIntensity: Float? = null,
         val holes: List<Float>? = null,
         val autoKey: String? = null,
+        /** Reframing: the resting viewpoint (Reframe). */
+        val view: Reframe.View = Reframe.View(),
+        /** The fitted scene has a [Backdrop] (made for reframed views). */
+        val backdrop: Boolean = false,
     )
 
     /** The focus and framing an automatic depth was measured for. */
@@ -247,6 +251,11 @@ object Scenes {
                 autoIntensity = if (json.has("auto_intensity")) json.getDouble("auto_intensity").toFloat() else null,
                 holes = json.optJSONArray("holes")?.let { a -> List(a.length()) { a.getDouble(it).toFloat() } },
                 autoKey = json.optString("auto_key").ifEmpty { null },
+                view = Reframe.View(
+                    json.optDouble("view_yaw", 0.0).toFloat(), json.optDouble("view_pitch", 0.0).toFloat(),
+                    json.optDouble("view_dolly", 0.0).toFloat(),
+                ),
+                backdrop = json.optBoolean("backdrop", false),
             )
         }.getOrDefault(Settings())
     }
@@ -260,6 +269,11 @@ object Scenes {
         settings.autoIntensity?.let { json.put("auto_intensity", it.toDouble()) }
         settings.holes?.let { h -> json.put("holes", org.json.JSONArray(h.map { it.toDouble() })) }
         settings.autoKey?.let { json.put("auto_key", it) }
+        if (settings.backdrop) json.put("backdrop", true)
+        if (!settings.view.isCentre) {
+            json.put("view_yaw", settings.view.yaw.toDouble()).put("view_pitch", settings.view.pitch.toDouble())
+                .put("view_dolly", settings.view.dolly.toDouble())
+        }
         settingsFile(context, scene).writeText(json.toString(2))
     }
 
@@ -286,14 +300,20 @@ object Scenes {
      */
     fun refit(context: Context, scene: File, settings: Settings, screenWidth: Int, screenHeight: Int) {
         val full = fullOf(context, scene) ?: error("no unpruned copy of ${scene.name}")
+        val backdrop = backdropPhoto(context, scene, settings)
         ScenePrep.prepare(
             full, scene, screenWidth, screenHeight,
             intensity = settings.intensity, focus = settings.focus, offsetX = settings.frameX, offsetY = settings.frameY,
+            view = settings.view, backdrop = backdrop, context = context,
         )
-        saveSettings(context, scene, settings.copy(fitW = screenWidth, fitH = screenHeight))
+        saveSettings(context, scene, settings.copy(fitW = screenWidth, fitH = screenHeight, backdrop = backdrop != null))
         // Fits for other screen shapes used the old settings: drop them (refitted on demand).
         scenesDir(context).listFiles { f -> f.name.startsWith(baseName(scene) + ".v") }?.forEach { it.delete() }
     }
+
+    /** The photo to make a [Backdrop] from: reframed scenes only. */
+    fun backdropPhoto(context: Context, scene: File, settings: Settings): File? =
+        if (settings.view.isCentre) null else photoOf(context, scene)
 
     /** Deletes a scene with its unpruned copy and its photo. */
     fun delete(context: Context, scene: File) {
@@ -337,6 +357,13 @@ object Scenes {
      * 2026-11-18 (the user preferred its scenes); Settings > Creating scenes turns it off.
      */
     fun steadierDepth(context: Context): Boolean = prefs(context).getBoolean("steadier_depth", true)
+
+    /** Experimental: the editor's Reframe tool (still in development, off by default). */
+    fun experimentalReframe(context: Context): Boolean = prefs(context).getBoolean("experimental_reframe", false)
+
+    fun setExperimentalReframe(context: Context, on: Boolean) {
+        prefs(context).edit().putBoolean("experimental_reframe", on).apply()
+    }
 
     fun setSteadierDepth(context: Context, on: Boolean) {
         prefs(context).edit().putBoolean("steadier_depth", on).remove("lab_depth_tta").commit()
