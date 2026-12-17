@@ -114,6 +114,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -1252,15 +1253,28 @@ private fun SceneTile(
             }
         }
         if (reframed && !private) {
-            // Reframed: a small round mark with the Reframe tool's icon, bottom left.
+            // Reframed: a dark see-through label, bottom left, legible on any photo, with the
+            // Reframe tool's icon in the photo's own vivid colour (white for a grey photo).
+            val iconColor by produceState<Color?>(null, scene, thumbnail) {
+                val image = thumbnail ?: return@produceState
+                value = withContext(Dispatchers.IO) { TileImages.colorOf(scene, image) }?.let { Color(it) }
+            }
             Surface(
-                color = MaterialTheme.colorScheme.secondaryContainer,
-                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                color = Color.Black.copy(alpha = 0.62f),
+                contentColor = Color.White,
                 shape = CircleShape,
-                modifier = Modifier.align(Alignment.BottomStart).padding(8.dp).size(28.dp),
+                modifier = Modifier.align(Alignment.BottomStart).padding(8.dp),
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(painterResource(R.drawable.ic_reframe), contentDescription = null, modifier = Modifier.size(16.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.heightIn(min = 28.dp).padding(start = 8.dp, end = 12.dp),  // grows with large text
+                ) {
+                    Icon(
+                        painterResource(R.drawable.ic_reframe), contentDescription = null,
+                        tint = iconColor ?: Color.White, modifier = Modifier.size(16.dp),
+                    )
+                    Text("Reframed", style = MaterialTheme.typography.labelLargeEmphasized)
                 }
             }
         }
@@ -1652,7 +1666,7 @@ private fun SettingsScreen(
                     Scenes.setExperimentalReframe(context, it)
                 }
             }
-            Footnote("Reframed scenes keep their view, with a Reframe mark in the library. To change one back, turn Reframe on and use Reset.")
+            Footnote("Reframed scenes keep their view, with a \u201cReframed\u201d label in the library. To change one back, turn Reframe on and use Reset.")
             GroupTitle("About")
             SettingsGroup {
                 InfoItem(0, 4, "Spatial Wallpaper, research preview") {
@@ -1919,6 +1933,30 @@ object TileImages {
         cache.put(key(scene), image)
         android.util.Log.d("SpatialApp", "tile ${scene.name}: ${image.width}x${image.height}")
         return image
+    }
+
+    // Each tile image's vivid colour (see vividColor), worked out once; 0 = it has none.
+    private val colors = android.util.LruCache<String, Int>(256)
+
+    /**
+     * The tile image's vivid colour, or null (a grey photo). Blocking: the hardware bitmap is
+     * copied back and shrunk to 32 px across first.
+     */
+    fun colorOf(scene: File, image: ImageBitmap): Int? {
+        val k = key(scene)
+        colors.get(k)?.let { return it.takeIf { c -> c != 0 } }
+        val c = runCatching {
+            val soft = image.asAndroidBitmap().copy(Bitmap.Config.ARGB_8888, false)
+            val w = 32
+            val h = maxOf(1, w * soft.height / soft.width)
+            val small = Bitmap.createScaledBitmap(soft, w, h, true)
+            val pixels = IntArray(w * h).also { small.getPixels(it, 0, w, 0, 0, w, h) }
+            if (small !== soft) small.recycle()
+            soft.recycle()
+            vividColor(pixels)
+        }.getOrNull()
+        colors.put(k, c ?: 0)
+        return c
     }
 
     /** A tile's long side in px: half the screen's long side (two columns), plus margin. */

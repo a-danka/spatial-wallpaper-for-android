@@ -29,6 +29,13 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -39,6 +46,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.draw.alpha
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -134,6 +143,26 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
     private var measuring by mutableStateOf(false)  // automatic Depth being measured
     private var focusing by mutableStateOf(false)  // a focus being looked up
     private var message by mutableStateOf<String?>(null)
+
+    // While a finger adjusts something (a slider, or a drag on the picture), the panel and
+    // toolbar fade so the picture shows, and come back when it lifts.
+    private var adjusting by mutableStateOf(false)
+    private val fade = Animatable(0f)
+
+    /** Fades with [fade]. Everything below the picture uses it except the Depth and Motion
+     *  sliders, which stay so the finger on them can see where it is. */
+    private fun Modifier.faded() = graphicsLayer { alpha = 1f - 0.85f * fade.value }
+
+    /** A slider's touch source that fades the controls while it is held. */
+    @Composable
+    private fun adjustingSource(): MutableInteractionSource {
+        val src = remember { MutableInteractionSource() }
+        val pressed by src.collectIsPressedAsState()
+        val dragged by src.collectIsDraggedAsState()
+        val held = pressed || dragged
+        LaunchedEffect(held) { adjusting = held }
+        return src
+    }
     private var measureId = 0
     private var focusPulse by androidx.compose.runtime.mutableIntStateOf(0)  // a new focus: light up what stays still
 
@@ -207,6 +236,9 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
     // Reframe's preview: the unpruned scene with its Backdrop, made when the tool first opens.
     private var wide: File? = null
     @Volatile private var disposed = false
+    // The backdrop is painted (or can't be): until then the range and the drag wait, so
+    // neither changes under the finger when it arrives.
+    private var wideReady by mutableStateOf(false)
 
     // Reframe: how far this scene can turn each way (Reframe.reach), for the current focus,
     // framing, Depth and dolly; recomputed when one of them changes.
@@ -214,7 +246,7 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
     private var reachTable by mutableStateOf(FloatArray(Reframe.DIRECTIONS) { Reframe.MAX_ANGLE })
 
     private fun reachFor(s: Scenes.Settings): FloatArray {
-        val key = "${s.focus} ${s.intensity} ${s.frameX} ${s.frameY} ${(s.view.dolly * 100).toInt()} ${player.overscanFor(Reframe.View())}"
+        val key = "${s.focus} ${s.intensity} ${s.frameX} ${s.frameY} ${(s.view.dolly * 100).toInt()} ${player.overscanFor(Reframe.View())} ${player.backdropShown}"
         if (key != reachKey) {
             reachKey = key
             reachTable = Reframe.reach(s.view.dolly, player::overscanFor)
@@ -242,6 +274,7 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
 
     /** One step of the Reframe drag or pinch (see the gesture over the preview). */
     private fun reframeGesture(pan: androidx.compose.ui.geometry.Offset, zoomChange: Float, atLimit: Boolean, setAtLimit: (Boolean) -> Unit) {
+        if (!wideReady) return
         val v = settings.view
         val ppm = player.pxPerMetre
         val f = player.focusDepth
@@ -273,15 +306,18 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
     }
 
     private fun ensureWide() {
-        val f = full ?: return
         if (wide != null) return
-        val photo = Scenes.photoOf(activity, scene) ?: return
+        val f = full ?: run { wideReady = true; return }
+        val photo = Scenes.photoOf(activity, scene) ?: run { wideReady = true; return }
         val out = File(f.parentFile, Scenes.baseName(scene) + ScenePlayer.WIDE_SUFFIX)
         wide = out
         thread(name = "backdrop") {
             val ok = runCatching { Backdrop.write(activity, f, out, photo) }
                 .onFailure { android.util.Log.e("SpatialEditor", "backdrop failed", it) }.isSuccess
-            activity.runOnUiThread { if (ok && !disposed) player.replaceEditingFile(out) }
+            activity.runOnUiThread {
+                if (ok && !disposed) player.replaceEditingFile(out)
+                wideReady = true
+            }
         }
     }
 
@@ -476,6 +512,9 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
         var confirmDelete by remember { mutableStateOf(false) }
         var ring by remember { mutableStateOf<Offset?>(null) }
         val ringAnim = remember { Animatable(0f) }
+        val fadeIn = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
+        val fadeBack = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
+        LaunchedEffect(adjusting) { fade.animateTo(if (adjusting) 1f else 0f, if (adjusting) fadeIn else fadeBack) }
         val ringSpec = MaterialTheme.motionScheme.fastSpatialSpec<Float>()
         var showReady by remember { mutableStateOf(false) }
         var chooseScreens by remember { mutableStateOf(false) }
@@ -670,6 +709,20 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
                             },
                         )
                     }
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            var moved = false
+                            do {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                if (!moved && event.changes.any { (it.position - down.position).getDistance() > viewConfiguration.touchSlop }) {
+                                    moved = true
+                                    adjusting = true
+                                }
+                            } while (event.changes.any { it.pressed })
+                            adjusting = false
+                        }
+                    }
                     .pointerInput(editable) {
                         if (!editable) return@pointerInput
                         detectTapGestures { p ->
@@ -862,31 +915,39 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
                     exit = slideOutVertically(MaterialTheme.motionScheme.fastSpatialSpec()) { it } +
                         fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()),
                 ) {
-                    // Opaque surfaceContainer (a colour role, so its content colour follows),
-                    // extra-large corners like a sheet, 24 dp padding on the 8 dp grid.
+                    // Opaque surfaceContainer, extra-large corners like a sheet, 24 dp padding on
+                    // the 8 dp grid. The container is drawn behind (not the Surface's colour) so
+                    // it can fade on its own while a slider on it stays.
+                    val container = MaterialTheme.colorScheme.surfaceContainer
                     Surface(
                         shape = RoundedCornerShape(ShapeExtraLarge),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        modifier = Modifier.fillMaxWidth(),
+                        color = Color.Transparent,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.fillMaxWidth()
+                            .drawBehind { drawRect(container, alpha = 1f - 0.85f * fade.value) },
                     ) {
                         Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             when (tool) {
-                                Tool.FOCUS -> FocusPanel()
-                                Tool.DEPTH -> DepthPanel()
+                                Tool.DEPTH -> DepthPanel()  // these fade all but their slider
                                 Tool.MOTION -> MotionPanel()
-                                Tool.FRAME -> FramePanel()
-                                Tool.REFRAME -> ReframePanel()
-                                null -> Unit
+                                else -> Column(Modifier.faded(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    when (tool) {
+                                        Tool.FOCUS -> FocusPanel()
+                                        Tool.FRAME -> FramePanel()
+                                        Tool.REFRAME -> ReframePanel()
+                                        else -> Unit
+                                    }
+                                }
                             }
                             message?.let {
-                                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.faded())
                             }
                         }
                     }
                 }
                 // Four tools and "Set wallpaper" share one row: on a narrow screen (or large text) the
                 // button drops its icon so its label stays on one line.
-                androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
+                androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth().faded()) {
                 val roomy = maxWidth >= 440.dp && density.fontScale < 1.3f
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     HorizontalFloatingToolbar(
@@ -1053,17 +1114,19 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
         // The slider runs from "more tilt" to "less tilt": reversed full-tilt angle, so right = livelier.
         val range = Scenes.FULL_TILT_RANGE
         val position = (range.endInclusive - settings.fullTilt) / (range.endInclusive - range.start)
-        Text("Motion", style = MaterialTheme.typography.titleMediumEmphasized)
+        Text("Motion", style = MaterialTheme.typography.titleMediumEmphasized, modifier = Modifier.faded())
         Text(
             "How much you tilt the phone to see the scene's full movement. Try it by tilting now.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.faded(),
         )
         // Stateful slider (Material 3 1.5); follows the settings when they change elsewhere (Reset).
         val state = remember { androidx.compose.material3.SliderState(position, steps = 7) }
         LaunchedEffect(position) { if (abs(state.value - position) > 1e-4f) state.value = position }
         Slider(
             state = state,
+            interactionSource = adjustingSource(),
             onValueChange = { p ->
                 val tilt = range.endInclusive - p * (range.endInclusive - range.start)
                 if (abs(tilt - settings.fullTilt) > 0.02f) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
@@ -1073,7 +1136,7 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
                 contentDescription = "Tilt needed for full motion: ${Math.toDegrees(settings.fullTilt.toDouble()).toInt()} degrees"
             },
         )
-        Row {
+        Row(Modifier.faded()) {
             Text("More tilt", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
             Text("Less tilt", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -1081,6 +1144,7 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
         TextButton(
             onClick = { update(settings.copy(fullTilt = Scenes.DEFAULT_FULL_TILT)) },
             enabled = abs(settings.fullTilt - Scenes.DEFAULT_FULL_TILT) > 0.01f,
+            modifier = Modifier.faded(),
         ) { Text("Reset") }
     }
 
@@ -1089,7 +1153,7 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
     private fun DepthPanel() {
         val haptics = LocalHapticFeedback.current
         val value = settings.intensity
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.faded(), verticalAlignment = Alignment.CenterVertically) {
             Text("Depth", style = MaterialTheme.typography.titleMediumEmphasized, modifier = Modifier.weight(1f))
             Text("${(value * 100).toInt()}%", style = MaterialTheme.typography.titleLargeEmphasized, color = MaterialTheme.colorScheme.primary)
         }
@@ -1097,6 +1161,7 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
         LaunchedEffect(value) { if (abs(state.value - value) > 1e-4f) state.value = value }  // Auto, Reset
         Slider(
             state = state,
+            interactionSource = adjustingSource(),
             onValueChange = { v ->
                 if (abs(v - settings.intensity) > 0.01f) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
                 update(settings.copy(intensity = v))
@@ -1104,7 +1169,7 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
         )
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            modifier = Modifier.faded().semantics { liveRegion = LiveRegionMode.Polite },
         ) {
             Icon(
                 painterResource(R.drawable.ic_auto), contentDescription = null,
@@ -1136,7 +1201,10 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
         val table = reachFor(settings)
         Text("Reframe", style = MaterialTheme.typography.titleMediumEmphasized)
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            ReframeRange(table, v, Modifier.size(96.dp))
+            Box(Modifier.size(96.dp), contentAlignment = Alignment.Center) {
+                ReframeRange(table, v, Modifier.fillMaxSize().alpha(if (wideReady) 1f else 0.25f))
+                if (!wideReady) CircularProgressIndicator(Modifier.size(32.dp))
+            }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     "Drag the scene to see it from another angle. Pinch to move closer or step back.",
@@ -1144,7 +1212,8 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
-                    "The shape is how far this photo can turn: deep scenes turn less.",
+                    if (wideReady) "The shape is how far this photo can turn: deep scenes turn less."
+                    else "Painting the scene beyond the photo's edges…",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

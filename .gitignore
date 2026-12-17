@@ -23,5 +23,5 @@ local.properties
 tools/bench/results/
 tools/bench/.generate.lock/
 
-# MI-GAN (MIT, 16 MB): the Reframe backdrop's outpainting model ships in the app.
-!wallpaper/src/main/assets/migan_fp16.tflite
+# Big-LaMa (Apache-2.0, 104 MB): the Reframe backdrop's outpainting model ships in the app.
+!wallpaper/src/main/assets/big_lama_gpu_fp16.tflite

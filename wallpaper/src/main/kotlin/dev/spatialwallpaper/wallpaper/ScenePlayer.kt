@@ -54,6 +54,11 @@ class ScenePlayer(private val context: Context, private val tag: String) : Senso
     @Volatile private var viewEye = floatArrayOf(0f, 0f, 0f)  // reframed resting eye (m)
     private var view = Reframe.View()
     private var hasBackdrop = false  // the file shown has a Backdrop (its overscan follows that)
+    /** Whether the scene shown has a [Backdrop] (the Reframe tool's range depends on it). */
+    val backdropShown: Boolean get() = hasBackdrop
+    // The photo's border depths, carried over when the editor swaps in its backdrop copy:
+    // the backdrop's plane would otherwise count as the border and change the zoom.
+    private var carriedEdges: EdgeDepths? = null
     @Volatile private var highlightDepth = 1f  // a band of light (the editor's effects)
     @Volatile private var highlightStrength = 0f
     @Volatile private var highlightColor = floatArrayOf(1f, 0.95f, 0.85f)  // linear RGB
@@ -234,7 +239,7 @@ class ScenePlayer(private val context: Context, private val tag: String) : Senso
         runCatching {
             val raw = readSceneGeometry(file)
             // A cropped scene has lost its border splats: use the depths stored before.
-            edges = raw.storedEdges ?: EdgeDepthCache.of(file, raw)
+            edges = (if (file.name.endsWith(WIDE_SUFFIX)) carriedEdges else null) ?: raw.storedEdges ?: EdgeDepthCache.of(file, raw)
             // A fitted scene stores its focus; the editor's unpruned one takes the setting.
             val scene = if (editing != null) settings.focus?.let { raw.copy(focus = it) } ?: raw else raw
             geometry = scene
@@ -388,16 +393,26 @@ class ScenePlayer(private val context: Context, private val tag: String) : Senso
         )
     }
 
-    /** [overscanZoom], or with a backdrop, that for its larger border at its depth. */
+    /**
+     * [overscanZoom], or with a backdrop, that for its larger border at its depth, but never
+     * below the straight-on zoom: the view then leaves straight on (which has no backdrop)
+     * without a jump, and stepping back still shows more around the scene.
+     */
     private fun zoomFor(
         scene: SceneGeometry, edges: EdgeDepths, w: Int, h: Int, eyeX: Float, eyeY: Float, dolly: Float,
         ox: Float, oy: Float, backdrop: Boolean,
-    ): Float = if (!backdrop) overscanZoom(scene, edges, w, h, eyeX, eyeY, dolly, ox, oy)
-        else Backdrop.geometry(scene).let { (g, e) -> overscanZoom(g, e, w, h, eyeX, eyeY, dolly, ox, oy) }
+    ): Float {
+        if (!backdrop) return overscanZoom(scene, edges, w, h, eyeX, eyeY, dolly, ox, oy)
+        val wide = Backdrop.geometry(scene).let { (g, e) -> overscanZoom(g, e, w, h, eyeX, eyeY, dolly, ox, oy) }
+        val (sx, sy, sd) = motionReach(scene, FloatArray(3))
+        val (slackX, slackY) = frameSlack(scene, edges, w, h, sx, sy, sd)
+        return maxOf(wide, overscanZoom(scene, edges, w, h, sx, sy, sd, ox.coerceIn(-slackX, slackX), oy.coerceIn(-slackY, slackY)))
+    }
 
     /** Plays the editor's scene from another file of it (e.g. with its [Backdrop] added). */
     fun replaceEditingFile(file: File) {
         if (editing == null) return
+        carriedEdges = edges
         baseFile = file
         display(file, lastSurface)
     }
