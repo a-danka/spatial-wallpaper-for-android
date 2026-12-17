@@ -436,13 +436,14 @@ class SharpGenerator(
             val options = CompiledModel.Options(if (gpu) Accelerator.GPU else Accelerator.CPU)
             if (gpu) {
                 val dir = File(gpuCache, bundle.name).apply { mkdirs() }
+                pruneStale(dir, file, cacheKey(file, gpuPrecision))
                 options.gpuOptions = CompiledModel.GpuOptions(
                     precision = if (gpuPrecision == "fp32") CompiledModel.GpuOptions.Precision.FP32
                     else CompiledModel.GpuOptions.Precision.FP16,
                     serializationDir = dir.absolutePath,
                     // Size and mtime: a re-exported stage is often the same size, and a stale
                     // cache entry would silently run the old weights.
-                    modelCacheKey = "$name-${file.length()}-${file.lastModified()}-$gpuPrecision",
+                    modelCacheKey = cacheKey(file, gpuPrecision),
                     serializeProgramCache = true,
                     serializeExternalTensors = true,
                 )
@@ -475,7 +476,43 @@ class SharpGenerator(
         }
     }
 
-    private companion object {
-        val OUTPUTS = mapOf("patch_vit" to 3, "depth_decoder" to 6, "depth_decoder_fast" to 6)
+    companion object {
+        private val OUTPUTS = mapOf("patch_vit" to 3, "depth_decoder" to 6, "depth_decoder_fast" to 6)
+
+        /** A stage's GPU cache key: size and mtime, as a re-exported stage is often the same size. */
+        private fun cacheKey(stage: File, precision: String) =
+            "${stage.nameWithoutExtension}-${stage.length()}-${stage.lastModified()}-$precision"
+
+        /**
+         * Deletes a stage's cached GPU programs made for other copies of it: a new key (the
+         * model reinstalled or re-exported, another precision) writes a new cache file, and
+         * the old one (each holds the stage's weights, up to 0.6 GB) was never used again.
+         *
+         * Also deletes a current entry far larger than the stage itself, to be rewritten on
+         * the next load. Entries written on an earlier system build of the Pixel 9 came out
+         * at twice the size (2.9 GB for the five stages instead of 1.46 GB) and loaded no
+         * faster. Healthy entries measured: ViTs 609 MB (stage 609 MB), depth decoder 159 MB
+         * (70 MB), Gaussian decoder 60 MB (17 MB), depth tail 24 MB (8 MB); the margin keeps
+         * those and catches the doubled ViTs and depth decoder (1.4 of the 1.46 GB extra).
+         */
+        private fun pruneStale(dir: File, stage: File, key: String) {
+            val name = stage.nameWithoutExtension
+            dir.listFiles { f -> f.name.startsWith("$name-") }?.forEach { f ->
+                if (!f.name.startsWith("${key}_") || f.length() > stage.length() * 3 / 2 + 100_000_000) f.delete()
+            }
+        }
+
+        /**
+         * [pruneStale] for every stage of `bundle` (fp16, the app's precision), plus caches
+         * of stages no longer in the bundle and of other bundles. Cheap; run at app start.
+         */
+        fun pruneGpuCache(bundle: File, gpuCache: File, precision: String = "fp16") {
+            val stages = bundle.listFiles { f -> f.extension == "tflite" }.orEmpty()
+            gpuCache.listFiles()?.filter { it.isDirectory && it.name != bundle.name }?.forEach { it.deleteRecursively() }
+            val dir = File(gpuCache, bundle.name)
+            stages.forEach { pruneStale(dir, it, cacheKey(it, precision)) }
+            val names = stages.map { it.nameWithoutExtension }
+            dir.listFiles()?.filter { f -> names.none { f.name.startsWith("$it-") } }?.forEach { it.delete() }
+        }
     }
 }

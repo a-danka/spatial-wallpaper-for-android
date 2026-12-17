@@ -109,6 +109,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import java.io.File
+import androidx.compose.foundation.verticalScroll
 import kotlin.concurrent.thread
 import kotlin.math.PI
 import kotlin.math.abs
@@ -510,6 +511,7 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
         var tool by remember { mutableStateOf<Tool?>(null) }
         var menu by remember { mutableStateOf(false) }
         var confirmDelete by remember { mutableStateOf(false) }
+        var showInfo by remember { mutableStateOf(false) }
         var ring by remember { mutableStateOf<Offset?>(null) }
         val ringAnim = remember { Animatable(0f) }
         val fadeIn = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
@@ -841,6 +843,11 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
                     }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                         DropdownMenuItem(
+                            text = { Text("Info") },
+                            leadingIcon = { Icon(painterResource(R.drawable.ic_info), contentDescription = null) },
+                            onClick = { menu = false; showInfo = true },
+                        )
+                        DropdownMenuItem(
                             text = { Text("Export as .ply") },
                             leadingIcon = { Icon(painterResource(R.drawable.ic_download), contentDescription = null) },
                             enabled = !exporting,
@@ -1038,6 +1045,8 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
             )
         }
 
+        if (showInfo) SceneInfoSheet(onDismiss = { showInfo = false })
+
         if (confirmDelete) {
             val inUse = scene == Scenes.chosenScene(activity) || scene == Scenes.chosenScene(activity, lock = true)
             AlertDialog(
@@ -1056,6 +1065,97 @@ class SceneEditor(private val activity: ComponentActivity, val scene: File, val 
                 },
                 dismissButton = { if (!inUse) TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
             )
+        }
+    }
+
+    /** What the Info sheet shows; read off the main thread. */
+    private data class SceneInfo(
+        val created: Long?,
+        val changed: Long,
+        val photo: String?,
+        val splats: Long,
+        val usedOn: String,
+        val files: List<AppStorage.SceneFile>,
+    )
+
+    private fun readInfo(): SceneInfo {
+        val photo = Scenes.photoOf(activity, scene)?.let { f ->
+            val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeFile(f.path, o)
+            val space = if (o.outColorSpace == android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.DISPLAY_P3)) "Display P3" else "sRGB"
+            "${o.outWidth} × ${o.outHeight} px, $space"
+        }
+        val home = Scenes.chosenScene(activity) == scene
+        val lock = Scenes.chosenScene(activity, lock = true) == scene
+        return SceneInfo(
+            created = AppStorage.createdAt(scene),
+            changed = scene.lastModified(),
+            photo = photo,
+            splats = AppStorage.splatCount(scene),
+            usedOn = when {
+                home && lock -> "Home and lock screens"
+                home -> "Home screen"
+                lock -> "Lock screen"
+                else -> "Not in use"
+            },
+            files = AppStorage.sceneFiles(activity, scene),
+        )
+    }
+
+    /** Editor > More options > Info: when the scene was made, what it is, and its files. */
+    @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+    @Composable
+    private fun SceneInfoSheet(onDismiss: () -> Unit) {
+        val info by androidx.compose.runtime.produceState<SceneInfo?>(null) {
+            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { readInfo() }
+        }
+        val dates = remember { java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT) }
+        androidx.compose.material3.ModalBottomSheet(onDismissRequest = onDismiss) {
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(androidx.compose.foundation.rememberScrollState())
+                    .padding(start = 24.dp, end = 24.dp, bottom = 32.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("Scene info", style = MaterialTheme.typography.titleLargeEmphasized)
+                val i = info
+                if (i == null) {
+                    LoadingIndicator(Modifier.size(48.dp).align(Alignment.CenterHorizontally))
+                    return@Column
+                }
+                @Composable
+                fun Fact(label: String, value: String) {
+                    Row {
+                        Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(120.dp))
+                        Text(value, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                    }
+                }
+                val s = settings
+                i.created?.let { Fact("Created", dates.format(java.util.Date(it))) }
+                Fact("Last changed", dates.format(java.util.Date(i.changed)))
+                Fact("Wallpaper", i.usedOn)
+                i.photo?.let { Fact("Photo", it) }
+                Fact("Scene", "%,d splats".format(i.splats) + if (s.fitW > 0) ", fitted for ${s.fitW} × ${s.fitH}" else "")
+                Fact("Depth", "${(s.intensity * 100).toInt()}%" + (s.autoIntensity?.let { " (best for this photo: ${(it * 100).toInt()}%)" } ?: ""))
+                Fact("Motion", "Full movement at ${Math.toDegrees(s.fullTilt.toDouble()).toInt()}° of tilt")
+                Fact("Focus", s.focus?.let { "%.1f m".format(it) } ?: "Where the model suggests")
+                Fact("View", if (s.view.isCentre) "Straight on" else "Reframed")
+
+                Spacer(Modifier.height(4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Files", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                    Text(AppStorage.format(i.files.sumOf { it.file.length() }), style = MaterialTheme.typography.titleMedium)
+                }
+                i.files.forEach { f ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(f.role, style = MaterialTheme.typography.bodyMedium)
+                            Text(f.file.name, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Text(AppStorage.format(f.file.length()), style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
         }
     }
 

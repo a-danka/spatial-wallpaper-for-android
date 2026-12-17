@@ -41,6 +41,7 @@ import androidx.compose.material3.LocalTextStyle
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TopAppBar
@@ -140,6 +141,7 @@ import kotlin.concurrent.thread
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
 
 /**
  * The app (UX_DESIGN_SPEC.md §6): the library of scenes, "Create" through the system photo
@@ -160,6 +162,7 @@ class MainActivity : ComponentActivity() {
     private var onboarded by mutableStateOf(true)
     private var showSettings by mutableStateOf(false)
     private var showShufflePicker by mutableStateOf(false)  // Settings > Shuffle scenes > Scenes
+    private var showStorage by mutableStateOf(false)  // Settings > Storage
     private var shuffleExcluded by mutableStateOf<Set<String>>(emptySet())  // base names
     private var editor by mutableStateOf<SceneEditor?>(null)  // the open scene
 
@@ -230,6 +233,9 @@ class MainActivity : ComponentActivity() {
             view.animate().alpha(0f).setStartDelay(left).setDuration(200).withEndAction { view.remove() }.start()
         }
         enableEdgeToEdge()
+        // GPU programs cached for older copies of the model (up to 1.2 GB each) are never
+        // used again: drop them. Only stale keys go, so a running generation is unaffected.
+        thread { runCatching { dev.spatialwallpaper.generation.SharpGenerator.pruneGpuCache(Scenes.bundleDir(this), Scenes.gpuCache(this)) } }
         // For the activity's whole life, not just while it is shown: a generation that ends
         // while the phone is locked must still clear its progress (it used to stay forever,
         // and its scene was later deleted as "lost" when the generation process exited).
@@ -265,6 +271,10 @@ class MainActivity : ComponentActivity() {
                         onExcluded = { Scenes.setShuffleExcluded(this, it); shuffleExcluded = it },
                         onBack = { showShufflePicker = false },
                     )
+                    showSettings && showStorage -> StorageScreen(
+                        busy = progress != null || installing != null,
+                        onBack = { showStorage = false },
+                    )
                     showSettings -> SettingsScreen(
                         options = options,
                         onOptions = { Scenes.setOptions(this, it); options = it },
@@ -277,6 +287,7 @@ class MainActivity : ComponentActivity() {
                         onInstall = ::installModel,
                         onRemoveModel = ::removeModel,
                         onShowIntro = { showSettings = false; onboarded = false },
+                        onStorage = { showStorage = true },
                         onBack = { showSettings = false },
                     )
                     else -> LibraryAndEditor(
@@ -1537,6 +1548,7 @@ private fun SettingsScreen(
     onInstall: (Uri) -> Unit,
     onRemoveModel: () -> Unit,
     onShowIntro: () -> Unit,
+    onStorage: () -> Unit,
     onBack: () -> Unit,
 ) {
     var confirmRemove by remember { mutableStateOf(false) }
@@ -1658,6 +1670,19 @@ private fun SettingsScreen(
                     }
                 }
             }
+            GroupTitle("Storage")
+            SettingsGroup {
+                val used by produceState<Long?>(null) {
+                    value = withContext(Dispatchers.IO) { AppStorage.scan(context).total }
+                }
+                androidx.compose.material3.SegmentedListItem(
+                    onClick = onStorage,
+                    shapes = ListItemDefaults.segmentedShapes(0, 1),
+                    colors = ListItemDefaults.segmentedColors(),
+                    supportingContent = { Text(used?.let { "${AppStorage.format(it)} used" } ?: "Measuring\u2026") },
+                    trailingContent = { Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null) },
+                ) { Text("Storage used") }
+            }
             var reframe by remember { mutableStateOf(Scenes.experimentalReframe(context)) }
             GroupTitle("Experimental")
             SettingsGroup {
@@ -1700,6 +1725,164 @@ private fun SettingsScreen(
             dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text("Cancel") } },
         )
     }
+}
+
+/**
+ * Settings > Storage: how much the app takes on the phone, in groups (the app, the scene
+ * model, its GPU cache, the scenes, other files), each with its files. The total is
+ * Android's own count, so it matches the system's Settings.
+ */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun StorageScreen(busy: Boolean, onBack: () -> Unit) {
+    BackHandler(onBack = onBack)
+    val context = LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var scanKey by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    val report by produceState<AppStorage.Report?>(null, scanKey) {
+        value = withContext(Dispatchers.IO) { AppStorage.scan(context) }
+    }
+    var confirmClear by remember { mutableStateOf(false) }
+    var clearing by remember { mutableStateOf(false) }
+    val colors = MaterialTheme.colorScheme
+    fun colorOf(kind: AppStorage.Kind) = when (kind) {
+        AppStorage.Kind.MODEL -> colors.primary
+        AppStorage.Kind.GPU_CACHE -> colors.tertiary
+        AppStorage.Kind.SCENES -> colors.secondary
+        AppStorage.Kind.APP -> colors.inversePrimary
+        AppStorage.Kind.OTHER -> colors.outline
+        AppStorage.Kind.SYSTEM -> colors.outlineVariant
+    }
+    val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    Scaffold(
+        modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
+        topBar = {
+            LargeFlexibleTopAppBar(
+                title = { Text("Storage") },
+                subtitle = { report?.let { Text("${AppStorage.format(it.total)} used") } },
+                navigationIcon = { BarAction(R.drawable.ic_arrow_back, "Back", onClick = onBack) },
+                scrollBehavior = scroll,
+            )
+        },
+    ) { padding ->
+        Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
+            val r = report
+            if (r == null) {
+                LoadingIndicator(Modifier.padding(top = 48.dp).size(56.dp))
+                return@Box
+            }
+            Column(
+                Modifier.widthIn(max = 840.dp).fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                // The share of each group, as one bar of coloured segments.
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 8.dp).height(16.dp).clip(CircleShape),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    r.groups.forEach { g ->
+                        val share = g.bytes.toFloat() / r.total.coerceAtLeast(1)
+                        if (share > 0.004f) Box(Modifier.weight(share).fillMaxHeight().background(colorOf(g.kind)))
+                    }
+                }
+                SettingsGroup {
+                    r.groups.forEachIndexed { i, g ->
+                        StorageGroupItem(
+                            group = g, index = i, count = r.groups.size, color = colorOf(g.kind),
+                            onClear = if (g.kind == AppStorage.Kind.GPU_CACHE) ({ confirmClear = true }) else null,
+                            clearEnabled = !busy && !clearing,
+                        )
+                    }
+                }
+                Footnote("Sizes as Android counts them (1 GB = 1000 MB).")
+                Spacer(Modifier.height(24.dp))
+            }
+        }
+    }
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            icon = { Icon(painterResource(R.drawable.ic_delete), contentDescription = null) },
+            title = { Text("Clear the GPU cache?") },
+            text = { Text("Your scenes and wallpapers aren't affected. The next scene you create takes a few minutes longer while the model is prepared again.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmClear = false
+                    clearing = true
+                    scope.launch {
+                        withContext(Dispatchers.IO) { runCatching { Scenes.gpuCache(context).deleteRecursively() } }
+                        clearing = false
+                        scanKey++
+                    }
+                }) { Text("Clear") }
+            },
+            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+/** One storage group: colour mark, name, what it is, size, and its files on demand. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun StorageGroupItem(
+    group: AppStorage.Group,
+    index: Int,
+    count: Int,
+    color: androidx.compose.ui.graphics.Color,
+    onClear: (() -> Unit)?,
+    clearEnabled: Boolean,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val (title, about) = when (group.kind) {
+        AppStorage.Kind.APP -> "App" to "The app itself, with the model that paints beyond a photo’s edges for Reframe."
+        AppStorage.Kind.MODEL -> "Scene model" to "Apple SHARP, which turns your photos into scenes. You can remove it in Settings; your scenes keep working."
+        AppStorage.Kind.GPU_CACHE -> "GPU cache" to "The scene model prepared for this phone’s GPU, so creating a scene starts faster. Safe to clear."
+        AppStorage.Kind.SCENES -> "Scenes" to "Each scene with its photo, a full copy for editing, and fits for other screens."
+        AppStorage.Kind.OTHER -> "Other files" to "Logs, settings and leftovers."
+        AppStorage.Kind.SYSTEM -> "System files" to "Counted by Android for this app, in places the app can’t look into."
+    }
+    val dateFormat = remember { DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT) }
+    androidx.compose.material3.SegmentedListItem(
+        shapes = ListItemDefaults.segmentedShapes(index, count),
+        colors = ListItemDefaults.segmentedColors(),
+        leadingContent = { Box(Modifier.size(12.dp).clip(CircleShape).background(color)) },
+        trailingContent = { Text(AppStorage.format(group.bytes), style = MaterialTheme.typography.titleSmall) },
+        supportingContent = {
+            Column {
+                Text(about)
+                if (group.items.isNotEmpty() || onClear != null) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
+                        if (group.items.isNotEmpty()) {
+                            val n = group.items.size
+                            val noun = if (group.kind == AppStorage.Kind.SCENES) (if (n == 1) "scene" else "scenes") else (if (n == 1) "file" else "files")
+                            FilledTonalButton(onClick = { expanded = !expanded }) {
+                                Text(if (expanded) "Hide $noun" else "Show $n $noun")
+                            }
+                        }
+                        if (onClear != null) TextButton(onClick = onClear, enabled = clearEnabled) { Text("Clear") }
+                    }
+                }
+                androidx.compose.animation.AnimatedVisibility(expanded) {
+                    Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val shown = group.items.take(100)
+                        shown.forEach { item ->
+                            val name = if (group.kind == AppStorage.Kind.SCENES) {
+                                AppStorage.createdAt(File(item.name))?.let { dateFormat.format(Date(it)) } ?: item.name
+                            } else item.name
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(name, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f), maxLines = 2)
+                                Spacer(Modifier.width(12.dp))
+                                Text(AppStorage.format(item.bytes), style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        if (group.items.size > shown.size) {
+                            Text("and ${group.items.size - shown.size} more", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+        },
+    ) { Text(title) }
 }
 
 /**
